@@ -4,12 +4,10 @@ using System.Collections.Generic;
 using System.Net;
 using System.IO;
 using System.Linq;
-#if !CONSOLE
-using System.Windows.Forms;
-#endif
 using System.Globalization;
 using JoinFS.Properties;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 
 namespace JoinFS
 {
@@ -48,7 +46,9 @@ namespace JoinFS
         /// <summary>
         /// X-Plane connection version
         /// </summary>
-        const short DATA_VERSION = 21023;
+        // 21024: AIRCRAFT_POSITION carries the user aircraft's measured CG height above the ground (plugin to app)
+        // and the ground placement of a remote aircraft (app to plugin)
+        const short DATA_VERSION = 21024;
 
         /// <summary>
         /// X-Plane version
@@ -125,7 +125,8 @@ namespace JoinFS
         /// Model update callback
         /// </summary>
         /// <param name="?"></param>
-        public delegate void ModelNotify(uint simId, bool user, bool plane, string callsign, string model, string icaoType);
+        /// <param name="tailNumber">acf_tailnum of the user's aircraft (the nickname slot), empty from older plugins</param>
+        public delegate void ModelNotify(uint simId, bool user, bool plane, string callsign, string model, string icaoType, string tailNumber);
         public ModelNotify modelNotify;
 
         /// <summary>
@@ -461,35 +462,6 @@ namespace JoinFS
             File.WriteAllBytes(Path.Combine(folder, fileName), data);
         }
 
-        /// <summary>
-        /// Install the X-Plane plugin UI
-        /// </summary>
-        public void InstallPluginUI()
-        {
-#if XPLANE
-            // ask to install X-Plane plugin
-            if (MessageBox.Show(Resources.Strings.InstallPlugin, Main.Name, MessageBoxButtons.YesNo) == DialogResult.Yes)
-            {
-                // close simulator
-                main.SimCommand(sim => sim.Close());
-                // use the known folder, only ask when none is valid
-                string folder = FindKnownInstallFolder();
-                if (folder == null)
-                {
-                    // show dialog for installing plugin
-                    XPlaneForm xplaneForm = new XPlaneForm(main, GuessInstallFolder());
-                    // open dialog
-                    if (xplaneForm.ShowDialog() != DialogResult.OK)
-                    {
-                        return;
-                    }
-                    folder = xplaneForm.GetFolder();
-                }
-                InstallPluginAndScan(folder);
-            }
-#endif
-        }
-
 #if XPLANE
         /// <summary>
         /// Make the freshly installed X-Plane the folder the model scan uses, then scan it so
@@ -499,7 +471,7 @@ namespace JoinFS
         {
             if (string.Equals(main.substitution.simFolder, folder, StringComparison.OrdinalIgnoreCase) == false)
             {
-                main.substitution.SaveManualFolder(main.sim.GetSimulatorName(), folder);
+                main.substitution.SaveManualFolder(main.sim.GetStorageName(), folder);
             }
             // nothing but the default C172 exists yet, so always generate the CSL packages
             main.substitution.StartBackgroundScan(true);
@@ -527,6 +499,52 @@ namespace JoinFS
             }
             UseInstallForScan(folder);
             return true;
+        }
+
+        readonly XPlanePluginAutoInstall autoInstall = new();
+
+        /// <summary>
+        /// JoinFS needs the plugin (the first run, a plugin of another version answered, a scan of a folder without it): install it by
+        /// itself into <paramref name="folder"/>, else the known X-Plane folder, and scan, once per folder and run. The install card is
+        /// offered only when no X-Plane folder is known or the install failed. Any thread; the install runs in the background.
+        /// </summary>
+        public void InstallPluginOrAsk(string folder = null)
+        {
+            folder = XPlaneInstallLocator.NormalizeFolder(folder ?? FindKnownInstallFolder());
+            if (folder != null && XPlaneInstallLocator.IsValidInstall(folder) == false)
+            {
+                folder = null;
+            }
+
+            switch (autoInstall.Decide(folder))
+            {
+                case XPlanePluginAutoInstall.Action.Install:
+                    main.MonitorEvent("X-Plane plugin: installing into '" + folder + "'");
+                    Task.Run(() =>
+                    {
+                        bool installed = false;
+                        try
+                        {
+                            installed = InstallPluginAndScan(folder);
+                        }
+                        catch (Exception ex)
+                        {
+                            main.MonitorEvent("X-Plane plugin: install failed: " + ex.Message);
+                        }
+                        finally
+                        {
+                            autoInstall.Done(folder, installed);
+                            if (installed == false)
+                            {
+                                main.scheduleAskPlugin = true;
+                            }
+                        }
+                    });
+                    break;
+                case XPlanePluginAutoInstall.Action.Ask:
+                    main.scheduleAskPlugin = true;
+                    break;
+            }
         }
 #endif
 
@@ -579,7 +597,7 @@ namespace JoinFS
         /// </summary>
         /// <param name="nuid">Sender nuid</param>
         /// <param name="reader">Message reader</param>
-        void ReceiveMsg(IPEndPoint endPoint, Net.NodeId nuid, BinaryReader reader)
+        void ReceiveMsg(IPEndPoint endPoint, Net.LegacyNodeId nuid, BinaryReader reader)
         {
             try
             {
@@ -591,7 +609,11 @@ namespace JoinFS
                     // message
                     main.MonitorEvent("Incorrect X-Plane plugin detected");
                     // install plugin
+#if XPLANE
+                    InstallPluginOrAsk();
+#else
                     main.scheduleAskPlugin = true;
+#endif
                 }
                 else
                 {
@@ -705,7 +727,8 @@ namespace JoinFS
                                     string type = (names.Length > 1) ? names[names.Length - 2] : icaoType;
 
                                     // check for notification
-                                    modelNotify ?. Invoke(IndexToSimId(index), user, plane, callsign, type, icaoType);
+                                    // the user's aircraft sends its tail number in the nickname, the flight ID as the callsign
+                                    modelNotify ?. Invoke(IndexToSimId(index), user, plane, callsign, type, icaoType, user ? nickname : "");
                                 }
                             }
                             catch (Exception ex)
@@ -729,6 +752,11 @@ namespace JoinFS
                                         // read position
                                         Sim.AircraftPosition position = new Sim.AircraftPosition();
                                         JfsFrames.Read(dataVersion, reader, ref position);
+                                        // the user aircraft's CG height above the ground, measured by the plugin while
+                                        // on the ground, metres; NaN until it has been on the ground. Sent on as its
+                                        // STATIC CG TO GROUND (feet), as the MSFS builds send theirs
+                                        float clearance = reader.ReadSingle();
+                                        position.staticCgToGround = float.IsNaN(clearance) ? float.NaN : clearance / 0.3048f;
                                         // read plane state
                                         position.latitude *= Math.PI / 180.0;
                                         position.longitude *= Math.PI / 180.0;
@@ -1072,7 +1100,9 @@ namespace JoinFS
         /// <param name="distance"></param>
         /// <param name="simId"></param>
         /// <returns></returns>
-        public void UpdateAircraft(uint simId, float distance, double netTime, Sim.AircraftPosition position)
+        /// <param name="localGround">The aircraft is in its ground phase: the plugin places it on the local ground under the shown model</param>
+        /// <param name="groundOffset">The Adjust Height value for the shown model, metres, applied in the ground phase</param>
+        public void UpdateAircraft(uint simId, float distance, double netTime, Sim.AircraftPosition position, bool localGround, float groundOffset)
         {
             if (IsOpen)
             {
@@ -1107,6 +1137,11 @@ namespace JoinFS
                     message.Write(netTime);
                     // write position
                     JfsFrames.Write(message, ref position);
+                    // the user aircraft's CG height, only sent by the plugin
+                    message.Write(float.NaN);
+                    // ground placement: 0x01 place on the local ground
+                    message.Write((byte)(localGround ? 0x01 : 0x00));
+                    message.Write(groundOffset);
                     // send message
                     link.Send(pluginEndPoint);
                 }

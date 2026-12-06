@@ -7,7 +7,7 @@ namespace JoinFS
 {
     // The narrow views of the application that the network session's parts (JoinFS/Session) work
     // through. MainSessionHost implements the app-facing ones over Main; tests implement them with
-    // small fakes. See docs/reference/joinfs-architecture.md §7.
+    // small fakes. See docs/architecture.md §7.
 
     /// <summary>Monitor output (Main.MonitorEvent / Main.MonitorNetwork).</summary>
     public interface ISessionLog
@@ -38,10 +38,13 @@ namespace JoinFS
     public interface IEndPointResolver
     {
         /// <summary>Endpoint to reach <paramref name="node"/> on <paramref name="port"/> (LAN address when it shares our NAT).</summary>
-        IPEndPoint MakeEndPoint(NodeId node, ushort port);
+        IPEndPoint MakeEndPoint(LegacyNodeId node, ushort port);
 
         /// <summary>"address[:port]" (IP or DNS name) to an endpoint.</summary>
         bool MakeEndPoint(string addressText, ushort port, out IPEndPoint endPoint);
+
+        /// <summary>The endpoints a node can be reached at, <paramref name="primary"/> among them: a join to <paramref name="primary"/> dials all of them.</summary>
+        void NoteCandidates(IPEndPoint primary, IReadOnlyList<IPEndPoint> candidates);
     }
 
     /// <summary>Who the local user is, and the settings the session uses.</summary>
@@ -51,6 +54,8 @@ namespace JoinFS
         uint Uuid { get; }
         string Nickname { get; }
         bool Hub { get; }
+        /// <summary>Report a connected simulator even without one, so pilots send this node positions at the full rate</summary>
+        bool FeedFullRate { get; }
         string HubName { get; }
         string HubAbout { get; }
         string HubVoip { get; }
@@ -59,6 +64,8 @@ namespace JoinFS
         int HubRelays { get; }
         string HubDomain { get; }
         bool Atc { get; }
+        /// <summary>The whole callsign of this node's controller position (<c>EDDM_N_TWR</c>); empty without one.</summary>
+        string AtcCallsign { get; }
         string AtcAirport { get; }
         int AtcLevel { get; }
         int AtcFrequency { get; }
@@ -85,13 +92,6 @@ namespace JoinFS
         bool IgnoreNode(ref Guid guid);
         bool ShareCockpit(NodeId nuid);
         bool MultipleObjects(NodeId nuid);
-    }
-
-    /// <summary>Told when a node starts or stops controlling (Euroscope).</summary>
-    public interface IAtcListener
-    {
-        void AddAtc(string airport, int level, int frequency);
-        void RemoveAtc(string airport, int level, int frequency);
     }
 
     /// <summary>
@@ -166,17 +166,14 @@ namespace JoinFS
         bool TryGetAirport(string code, out Main.Airport airport);
     }
 
-    /// <summary>The windows the session keeps up to date (none in CONSOLE builds).</summary>
+    /// <summary>What the session needs from the user interface (there is none in CONSOLE builds).</summary>
     public interface ISessionUi
     {
-        /// <summary>The session changed: refresh the aircraft, objects and users lists.</summary>
-        void SessionChanged(int refreshes);
-        void HubsChanged(int refreshes);
-        /// <summary>The comms window is open.</summary>
+        /// <summary>The chat can be read, so its history is worth asking for.</summary>
         bool CommsVisible { get; }
-        void CommsChanged();
+        /// <summary>The status of the address book entries is on show.</summary>
         bool AddressBookVisible { get; }
-        /// <summary>A window shows users from every hub (aircraft list with global aircraft, ATC list).</summary>
+        /// <summary>The user wants to see the users of every hub.</summary>
         bool ShowsGlobalUsers { get; }
         void ShowMessage(string message);
     }

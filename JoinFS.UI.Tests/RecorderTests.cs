@@ -322,6 +322,20 @@ public class RecorderTests
     }
 
     [Fact]
+    public async Task A_damaged_file_is_played_and_the_user_is_told_part_of_it_is_lost()
+    {
+        Rig rig = new();
+        rig.Platform.PickedFile = @"C:\Recordings\damaged.jfs2";
+
+        await Open(rig).OpenCommand.ExecuteAsync(null);
+
+        Assert.Equal(RecorderMode.Playing, Open(rig).Mode);
+        Assert.Contains("Opened, but part of the file is damaged", Open(rig).Status);
+        Assert.Contains("A chunk could not be read", Open(rig).Status);
+        Assert.IsType<MessageViewModel>(rig.Main.Overlay);
+    }
+
+    [Fact]
     public async Task A_file_that_cannot_be_used_says_why_and_changes_nothing()
     {
         Rig rig = new();
@@ -450,6 +464,101 @@ public class RecorderTests
 
         Assert.Equal(recordings, Source(rig).Calls.Count(c => c == "record"));
         Assert.Equal(RecorderMode.Idle, recorder.Mode);
+    }
+
+    [Fact]
+    public async Task Giving_the_recording_up_tells_the_source_to_drop_what_it_kept()
+    {
+        Rig rig = new();
+        RecorderViewModel recorder = Open(rig);
+        await recorder.ToggleRecordingCommand.ExecuteAsync(null);
+        recorder.StopCommand.Execute(null);
+
+        Task again = recorder.ToggleRecordingCommand.ExecuteAsync(null);
+        ((ConfirmViewModel)rig.Main.Overlay!).NoCommand.Execute(null);
+        await again;
+
+        Assert.Contains("discard", Source(rig).Calls);
+    }
+
+    // ---- recordings that were never saved, found at start-up
+
+    static UnsavedRecording Unsaved(string name, int hour) => new(@"C:\Docs\Working\" + name, new DateTime(2026, 10, 14, hour, 0, 0), 300 * 1024);
+
+    [Fact]
+    public async Task Nothing_is_offered_when_nothing_was_left()
+    {
+        Rig rig = new();
+
+        await Open(rig).OfferRecoveryAsync();
+
+        Assert.Null(rig.Main.Overlay);
+    }
+
+    [Fact]
+    public async Task A_recording_that_was_left_can_be_recovered_and_is_then_unsaved()
+    {
+        Rig rig = new();
+        Source(rig).Unsaved.Add(Unsaved("a.jfs2", 14));
+        RecorderViewModel recorder = Open(rig);
+
+        Task offer = recorder.OfferRecoveryAsync();
+        ConfirmViewModel ask = Assert.IsType<ConfirmViewModel>(rig.Main.Overlay);
+        Assert.Contains("300 KB", ask.Message);
+        ask.YesCommand.Execute(null);
+        await offer;
+
+        Assert.Contains(@"recover C:\Docs\Working\a.jfs2", Source(rig).Calls);
+        Assert.True(recorder.HasUnsavedRecording); // saving it is what removes the leftover file
+        Assert.Equal(RecorderMode.Playing, recorder.Mode);
+    }
+
+    [Fact]
+    public async Task Deleting_a_left_recording_offers_the_next_one_and_recovering_stops_the_offers()
+    {
+        Rig rig = new();
+        Source(rig).Unsaved.AddRange([Unsaved("new.jfs2", 15), Unsaved("old.jfs2", 9), Unsaved("older.jfs2", 8)]); // newest first, as the source lists them
+        RecorderViewModel recorder = Open(rig);
+
+        Task offer = recorder.OfferRecoveryAsync();
+        ((ConfirmViewModel)rig.Main.Overlay!).NoCommand.Execute(null); // delete the newest
+        for (int i = 0; i < 200 && rig.Main.Overlay is null; i++)
+            await Task.Delay(10); // the next offer follows the answer on another thread
+        ((ConfirmViewModel)rig.Main.Overlay!).YesCommand.Execute(null); // recover the next
+        await offer;
+
+        Assert.Equal([@"delete C:\Docs\Working\new.jfs2", @"recover C:\Docs\Working\old.jfs2"], Source(rig).Calls.Where(c => c.StartsWith("delete") || c.StartsWith("recover")));
+        Assert.Single(Source(rig).Unsaved); // the third waits for the next start
+    }
+
+    [Fact]
+    public async Task Deciding_later_keeps_the_left_recordings()
+    {
+        Rig rig = new();
+        Source(rig).Unsaved.AddRange([Unsaved("a.jfs2", 14), Unsaved("b.jfs2", 13)]);
+
+        Task offer = Open(rig).OfferRecoveryAsync();
+        rig.Main.Overlay!.Close(); // the cross
+        await offer;
+
+        Assert.Equal(2, Source(rig).Unsaved.Count);
+        Assert.DoesNotContain(Source(rig).Calls, c => c.StartsWith("delete") || c.StartsWith("recover"));
+    }
+
+    [Fact]
+    public async Task A_left_recording_that_cannot_be_recovered_says_so()
+    {
+        Rig rig = new();
+        Source(rig).Unsaved.Add(Unsaved("bad.jfs2", 14));
+        RecorderViewModel recorder = Open(rig);
+
+        Task offer = recorder.OfferRecoveryAsync();
+        ((ConfirmViewModel)rig.Main.Overlay!).YesCommand.Execute(null);
+        await offer;
+
+        Assert.Contains("could not be recovered", recorder.Status);
+        Assert.IsType<MessageViewModel>(rig.Main.Overlay);
+        Assert.False(recorder.HasUnsavedRecording);
     }
 
     [Fact]
@@ -660,6 +769,76 @@ public class RecorderTests
         Assert.False(recorder.LoadedAircraft[1].IsChecked);
         Assert.False(recorder.LoadedAircraft[1].CanTick);
         Assert.NotNull(recorder.LoadedAircraft[1].Tip);
+    }
+
+    // ---- Follow and Enter on the loaded recording's aircraft
+
+    [Fact]
+    public void Follow_and_Enter_are_grey_while_the_take_does_not_play()
+    {
+        RecorderViewModel recorder = Open(new Rig());
+
+        Assert.All(recorder.LoadedAircraft, a =>
+        {
+            Assert.False(a.FollowCommand.CanExecute(null));
+            Assert.False(a.EnterCommand.CanExecute(null));
+            Assert.Equal("Enter", a.EnterLabel);
+        });
+    }
+
+    [Fact]
+    public void While_the_take_plays_Follow_follows_the_aircraft_the_traffic_list_has_for_it()
+    {
+        Rig rig = new();
+        RecorderViewModel recorder = Open(rig);
+        recorder.TogglePlayCommand.Execute(null);
+        LoadedAircraftViewModel aircraft = recorder.LoadedAircraft[2];
+
+        Assert.True(aircraft.FollowCommand.CanExecute(null));
+        aircraft.FollowCommand.Execute(null);
+
+        Assert.Equal(SampleData.Aircraft[2].Id, ((FakeTrafficSource)rig.Services.Traffic).Followed);
+        Assert.Contains(aircraft.Callsign, aircraft.FollowTip);
+    }
+
+    [Fact]
+    public void Enter_enters_the_cockpit_and_then_every_row_offers_to_leave_it()
+    {
+        Rig rig = new();
+        RecorderViewModel recorder = Open(rig);
+        recorder.TogglePlayCommand.Execute(null);
+
+        recorder.LoadedAircraft[1].EnterCommand.Execute(null);
+
+        Assert.True(rig.Services.Traffic.InCockpit);
+        Assert.All(recorder.LoadedAircraft, a =>
+        {
+            Assert.Equal("Leave", a.EnterLabel);
+            Assert.Equal("Leave Cockpit", a.EnterTip);
+            Assert.True(a.EnterCommand.CanExecute(null));
+        });
+
+        recorder.LoadedAircraft[4].EnterCommand.Execute(null);
+        Assert.False(rig.Services.Traffic.InCockpit);
+        Assert.Equal("Enter", recorder.LoadedAircraft[4].EnterLabel);
+    }
+
+    [Fact]
+    public async Task A_skipped_aircraft_cannot_be_followed_or_entered()
+    {
+        Rig rig = new();
+        RecorderViewModel recorder = Open(rig);
+        recorder.TogglePlayCommand.Execute(null);
+        LoadedAircraftViewModel aircraft = recorder.LoadedAircraft[2];
+        aircraft.IsChecked = false;
+        ((ConfirmViewModel)rig.Main.Overlay!).YesCommand.Execute(null);
+        await aircraft.Answered;
+
+        recorder.Refresh();
+
+        Assert.False(aircraft.FollowCommand.CanExecute(null));
+        Assert.False(aircraft.EnterCommand.CanExecute(null));
+        Assert.True(recorder.LoadedAircraft[1].FollowCommand.CanExecute(null));
     }
 
     // ---- the tab follows the recorder

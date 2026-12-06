@@ -124,24 +124,6 @@ namespace JoinFS.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to ATC Mode is enabled. This allows aircraft to be visible on radar, but has an adverse effect on the smooth movement of aircraft..
-        /// </summary>
-        internal static string AtcModeEnabled {
-            get {
-                return ResourceManager.GetString("AtcModeEnabled", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to With ATC mode enabled, network aircraft will be visible on the default radar. However, some aircraft may act in a strange manner while ATC mode is enabled..
-        /// </summary>
-        internal static string AtcWarning {
-            get {
-                return ResourceManager.GetString("AtcWarning", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Patreon.
         /// </summary>
         internal static string BecomeAPatron {
@@ -403,6 +385,15 @@ namespace JoinFS.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Unreachable from here.
+        /// </summary>
+        internal static string HubUnreachable {
+            get {
+                return ResourceManager.GetString("HubUnreachable", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Connection lost. Automatic reconnect could not re-establish it within the last {0} minutes. Try reconnecting manually when you are ready..
         /// </summary>
         internal static string ReconnectGaveUp {
@@ -502,6 +493,15 @@ namespace JoinFS.Resources {
         }
 
         /// <summary>
+        ///   Looks up a localized string similar to X-Plane will show no other pilots' aircraft: the file {0} lies directly in the JoinFS CSL folder and hides every CSL package in the folders below it. ....
+        /// </summary>
+        internal static string CslFolderMasked {
+            get {
+                return ResourceManager.GetString("CslFolderMasked", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to No CSL models exist yet. Tick "Generate CSL objects for installed aircraft" and scan again..
         /// </summary>
         internal static string ScanNoCslHint {
@@ -572,7 +572,34 @@ namespace JoinFS.Resources {
                 return ResourceManager.GetString("MaxInstances", resourceCulture);
             }
         }
-        
+
+        /// <summary>
+        ///   Looks up a localized string similar to Windows refused the write. If the folder&apos;s permissions are fine, Controlled folder access or an antivirus is probably blocking JoinFS ....
+        /// </summary>
+        internal static string WriteDenied {
+            get {
+                return ResourceManager.GetString("WriteDenied", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to JoinFS could not start..
+        /// </summary>
+        internal static string StartupFailed {
+            get {
+                return ResourceManager.GetString("StartupFailed", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to The log in {0} has the details..
+        /// </summary>
+        internal static string LogFolder {
+            get {
+                return ResourceManager.GetString("LogFolder", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   Looks up a localized string similar to Model list is empty for this simulator. Would you like to scan for models now?.
         /// </summary>
@@ -669,24 +696,6 @@ namespace JoinFS.Resources {
         internal static string Options_ActivityCircle {
             get {
                 return ResourceManager.GetString("Options_ActivityCircle", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Specifies the airport this ATC is controlling from. For example, &apos;EGLL&apos;..
-        /// </summary>
-        internal static string Options_Airport {
-            get {
-                return ResourceManager.GetString("Options_Airport", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Enable ATC mode. Other users will see you marked as ATC..
-        /// </summary>
-        internal static string Options_Atc {
-            get {
-                return ResourceManager.GetString("Options_Atc", resourceCulture);
             }
         }
         
@@ -795,6 +804,15 @@ namespace JoinFS.Resources {
         internal static string Options_Play {
             get {
                 return ResourceManager.GetString("Options_Play", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Delay in seconds between writes of the &apos;whazzup.txt&apos; file (default 1.0, minimum 0.1).
+        /// </summary>
+        internal static string Options_WhazzupDelay {
+            get {
+                return ResourceManager.GetString("Options_WhazzupDelay", resourceCulture);
             }
         }
         
@@ -1114,29 +1132,11 @@ namespace JoinFS.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to The ICAO code for the airport you are controlling.
-        /// </summary>
-        internal static string Tip_Airport {
-            get {
-                return ResourceManager.GetString("Tip_Airport", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Keep the JoinFS windows in the foreground.
         /// </summary>
         internal static string Tip_AlwaysOnTop {
             get {
                 return ResourceManager.GetString("Tip_AlwaysOnTop", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Let others know that you are providing ATC coverage at an airport or region.
-        /// </summary>
-        internal static string Tip_ATC {
-            get {
-                return ResourceManager.GetString("Tip_ATC", resourceCulture);
             }
         }
         
@@ -1204,29 +1204,11 @@ namespace JoinFS.Resources {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Update the file &apos;euroscope.txt&apos; with current aircraft data for showing in Euroscope.
-        /// </summary>
-        internal static string Tip_Euroscope {
-            get {
-                return ResourceManager.GetString("Tip_Euroscope", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Set the distance you want your aircraft to be moved behind another aircraft. See View|Aircraft, &apos;Follow&apos; option.
         /// </summary>
         internal static string Tip_Follow {
             get {
                 return ResourceManager.GetString("Tip_Follow", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to The radio frequency you are controlling on.
-        /// </summary>
-        internal static string Tip_Frequency {
-            get {
-                return ResourceManager.GetString("Tip_Frequency", resourceCulture);
             }
         }
         
@@ -1344,15 +1326,6 @@ namespace JoinFS.Resources {
         internal static string Tip_LabelColour {
             get {
                 return ResourceManager.GetString("Tip_LabelColour", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to The ATC level at which you are controlling.
-        /// </summary>
-        internal static string Tip_Level {
-            get {
-                return ResourceManager.GetString("Tip_Level", resourceCulture);
             }
         }
         
@@ -1626,6 +1599,15 @@ namespace JoinFS.Resources {
             }
         }
         
+        /// <summary>
+        ///   Looks up a localized string similar to Let an ATC client (EuroScope) on this PC connect and log in as a controller; the optional port defaults to 6809.
+        /// </summary>
+        internal static string Tip_AtcFsd {
+            get {
+                return ResourceManager.GetString("Tip_AtcFsd", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   Looks up a localized string similar to Include all AI aircraft in the &apos;whazzup.txt&apos; file.
         /// </summary>

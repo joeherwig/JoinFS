@@ -8,9 +8,9 @@ namespace JoinFS
     /// <summary>
     /// The application as the network session's parts see it: the one place in JoinFS/Session that
     /// knows about Main, the simulator, the recorder, the forms and Settings. Subsystems created
-    /// after the network (recorder, euroscope, notes, address book) are looked up when used.
+    /// after the network (recorder, notes, address book) are looked up when used.
     /// </summary>
-    sealed class MainSessionHost : ILocalProfile, ISimSink, ISimView, ISessionUi, ISessionLog, IClock, IAtcListener
+    sealed class MainSessionHost : ILocalProfile, ISimSink, ISimView, ISessionUi, ISessionLog, IClock
     {
         readonly Main main;
 
@@ -35,16 +35,19 @@ namespace JoinFS
         public uint Uuid => main.uuid;
         public string Nickname => main.settingsNickname;
         public bool Hub => main.settingsHub;
+        // an ATC client on this PC needs every aircraft at the full rate, simulator or not (plan §4.7)
+        public bool FeedFullRate => main.settingsFeedFullRate || main.LocalAtc.StationOnline;
         public string HubName => main.settingsHubName;
         public string HubAbout => main.settingsHubAbout;
         public string HubVoip => main.settingsHubVoip;
         public string HubEvent => main.settingsHubEvent;
         public int HubRelays => main.settingsHubRelays;
         public string HubDomain => main.settingsHubDomain;
-        public bool Atc => main.settingsAtc;
-        public string AtcAirport => main.settingsAtcAirport;
-        public int AtcLevel => Settings.Default.AtcLevel;
-        public int AtcFrequency => Settings.Default.AtcFrequency;
+        public bool Atc => main.LocalAtc.Active;
+        public string AtcCallsign => main.LocalAtc.Callsign;
+        public string AtcAirport => main.LocalAtc.Airport;
+        public int AtcLevel => main.LocalAtc.Level;
+        public int AtcFrequency => main.LocalAtc.Frequency;
         public int ActivityCircle => main.settingsActivityCircle;
         public string MyIp => Settings.Default.MyIp;
         public bool MultipleObjects => main.settingsMultiObjects;
@@ -56,12 +59,6 @@ namespace JoinFS
         public string StoragePath => main.storagePath;
         public string DocumentsPath => main.documentsPath;
         public List<AddressBook.AddressBookEntry> AddressBook => main.addressBook?.entries ?? [];
-
-        // ------------------------------------------------------------------ IAtcListener
-
-        public void AddAtc(string airport, int level, int frequency) => main.euroscope?.AddAtc(airport, level, frequency);
-
-        public void RemoveAtc(string airport, int level, int frequency) => main.euroscope?.RemoveAtc(airport, level, frequency);
 
         // ------------------------------------------------------------------ ISimView
         // Read from the sim thread's snapshot (Sim.View): this runs on the app thread.
@@ -108,7 +105,7 @@ namespace JoinFS
 
         // ------------------------------------------------------------------ ISimSink
         // Queries read the snapshot; everything that changes the simulator or the recorder is
-        // posted to the sim thread, in arrival order (docs/sim-thread-architecture.md §2.5).
+        // posted to the sim thread, in arrival order (docs/sim/sim-thread-architecture.md §2.5).
 
         public bool TryGetOwnAircraft(out NodeId owner, out uint netId)
         {
@@ -167,6 +164,8 @@ namespace JoinFS
                     aircraft.paused = (update.StateFlags & PositionStateFlags.Paused) != 0;
                     if (Recording(aircraft))
                     {
+                        // a changed identity (callsign, model), then the position
+                        main.recorder.RecordIdentity(aircraft);
                         main.recorder.Record(aircraft.recorderObj, update.NetTime, ref aircraftPosition);
                     }
                 }
@@ -197,6 +196,8 @@ namespace JoinFS
                     simObject.paused = (update.StateFlags & PositionStateFlags.Paused) != 0;
                     if (Recording(simObject))
                     {
+                        // a changed identity (model), then the position
+                        main.recorder.RecordIdentity(simObject);
                         main.recorder.Record(simObject.recorderObj, update.NetTime, ref positionVelocity);
                     }
                 }
@@ -273,70 +274,14 @@ namespace JoinFS
 
         // ------------------------------------------------------------------ ISessionUi
 
-        public void SessionChanged(int refreshes)
-        {
-#if !SERVER && !CONSOLE
-            main.aircraftForm?.refresher.Schedule(refreshes);
-            main.objectsForm?.refresher.Schedule(refreshes);
-#endif
-#if !CONSOLE
-            main.sessionForm?.usersRefresher.Schedule(refreshes);
-#endif
-        }
+        /// <summary>The chat is always there to read, so joining a session asks for its history.</summary>
+        public bool CommsVisible => !main.settingsNoGui;
 
-        public void HubsChanged(int refreshes)
-        {
-#if !CONSOLE
-            main.hubsForm?.refresher.Schedule(refreshes);
-#endif
-        }
+        /// <summary>No view shows whether an address book entry is online.</summary>
+        public bool AddressBookVisible => false;
 
-        public bool CommsVisible
-        {
-            get
-            {
-#if !CONSOLE
-                return main.sessionForm != null && main.sessionForm.Visible;
-#else
-                return false;
-#endif
-            }
-        }
-
-        public void CommsChanged()
-        {
-#if !CONSOLE
-            if (main.sessionForm != null && main.mainForm != null && main.sessionForm.Visible)
-            {
-                main.mainForm.refreshComms = true;
-            }
-#endif
-        }
-
-        public bool AddressBookVisible
-        {
-            get
-            {
-#if !CONSOLE
-                return main.addressBookForm != null && main.addressBookForm.Visible;
-#else
-                return false;
-#endif
-            }
-        }
-
-        public bool ShowsGlobalUsers
-        {
-            get
-            {
-#if !SERVER && !CONSOLE
-                return main.aircraftForm != null && main.aircraftForm.Visible && Settings.Default.IncludeGlobalAircraft
-                    || main.atcForm != null && main.atcForm.Visible;
-#else
-                return false;
-#endif
-            }
-        }
+        /// <summary>The Aircraft tab lists the aircraft of every hub once its "Include All Hub Aircraft" is ticked.</summary>
+        public bool ShowsGlobalUsers => !main.settingsNoGui && Settings.Default.IncludeGlobalAircraft;
 
         public void ShowMessage(string message) => main.ShowMessage(message);
     }

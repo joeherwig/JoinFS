@@ -32,6 +32,9 @@
   <c:IconData x:Key="IconMinimize" StrokeWidth="1.4" Stroke="M4 9H14" />
   <c:IconData x:Key="IconMaximize" StrokeWidth="1.4" Stroke="M4.5 4.5H13.5V13.5H4.5Z" />
   <c:IconData x:Key="IconClose" StrokeWidth="1.4" Stroke="M4.5 4.5L13.5 13.5M13.5 4.5L4.5 13.5" />
+  <!-- A tab out of the main window into one of its own, and back. -->
+  <c:IconData x:Key="IconUndock" StrokeWidth="1.4" Stroke="M8 3.5H3.5V14.5H14.5V10M10.5 3H15V7.5M15 3L8.5 9.5" />
+  <c:IconData x:Key="IconDock" StrokeWidth="1.4" Stroke="M8 3.5H3.5V14.5H14.5V10M15 3L9 9M9 4.5V9H13.5" />
   <c:IconData x:Key="IconExpand" StrokeWidth="1.4" Stroke="M10.5 3H15V7.5M15 3L9.5 8.5M7.5 15H3V10.5M3 15L8.5 9.5" />
 
   <!-- Recorder -->
@@ -40,6 +43,7 @@
   <c:IconData x:Key="IconSave" StrokeWidth="1.3"
               Stroke="M4 3H14A1 1 0 0 1 15 4V14A1 1 0 0 1 14 15H4A1 1 0 0 1 3 14V4A1 1 0 0 1 4 3ZM5.5 10H12.5V14H5.5Z" Fill="M6 3H12V7H6Z" />
   <c:IconData x:Key="IconPlay" Fill="M4 2L16 9L4 16Z" />
+  <c:IconData x:Key="IconPause" Fill="M4 2H7.5V16H4ZM10.5 2H14V16H10.5Z" />
   <c:IconData x:Key="IconStop" Fill="M3 3H15V15H3Z" />
   <c:IconData x:Key="IconOverdub" StrokeWidth="1.4" Stroke="M7.3 11.5A4.2 4.2 0 1 0 15.7 11.5A4.2 4.2 0 1 0 7.3 11.5Z"
               Fill="M2.8 7A4.2 4.2 0 1 0 11.2 7A4.2 4.2 0 1 0 2.8 7Z" />

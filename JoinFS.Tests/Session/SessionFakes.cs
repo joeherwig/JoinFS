@@ -24,6 +24,15 @@ namespace JoinFS.Tests.Session
         public void SendToEndPoint<T>(IPEndPoint endPoint, in T message, bool guaranteed = false) where T : struct, IMessage =>
             Sent.Add(new Sent(message, default, endPoint, guaranteed, false, []));
 
+        /// <summary>The requests to a node that may not be a member: also in <see cref="Sent"/>, like any send to an endpoint.</summary>
+        public readonly List<(IPEndPoint EndPoint, object Message)> Asked = [];
+
+        public void Ask<T>(IPEndPoint endPoint, in T message, bool guaranteed = false) where T : struct, IMessage
+        {
+            Asked.Add((endPoint, message));
+            SendToEndPoint(endPoint, message, guaranteed);
+        }
+
         public void Broadcast<T>(in T message, bool guaranteed = false) where T : struct, IMessage =>
             Sent.Add(new Sent(message, default, null, guaranteed, true, []));
 
@@ -37,7 +46,7 @@ namespace JoinFS.Tests.Session
     sealed class FakeSession : ISessionState
     {
         public NetworkSnapshot Snapshot { get; set; } = NetworkSnapshot.Empty;
-        public NodeId LocalId { get; set; } = new(0x01020304, 6112, 4);
+        public NodeId LocalId { get; set; } = NodeId.FromLegacy(0x01020304, 6112, 4);
         public bool Ready => LocalId.Valid();
         public bool Connected { get; set; } = true;
     }
@@ -56,6 +65,7 @@ namespace JoinFS.Tests.Session
         public uint Uuid { get; set; } = 0x12345678;
         public string Nickname { get; set; } = "Me";
         public bool Hub { get; set; }
+        public bool FeedFullRate { get; set; }
         public string HubName { get; set; } = "";
         public string HubAbout { get; set; } = "";
         public string HubVoip { get; set; } = "";
@@ -63,6 +73,9 @@ namespace JoinFS.Tests.Session
         public int HubRelays { get; set; } = MeshManager.DefaultRelayBudget;
         public string HubDomain { get; set; } = "";
         public bool Atc { get; set; }
+        /// <summary>Airport plus level unless a test sets a whole callsign (a station's, <c>EDDM_N_TWR</c>).</summary>
+        public string AtcCallsign { get => atcCallsign ?? JoinFS.Atc.MakeAtcCallsign(AtcAirport, AtcLevel); set => atcCallsign = value; }
+        string atcCallsign;
         public string AtcAirport { get; set; } = "";
         public int AtcLevel { get; set; } = 2;
         public int AtcFrequency { get; set; } = 22800;
@@ -90,25 +103,12 @@ namespace JoinFS.Tests.Session
         public bool MultipleObjects(NodeId nuid) => MultipleObjectNodes.Contains(nuid);
     }
 
-    sealed class FakeAtc : IAtcListener
-    {
-        public readonly List<string> Calls = [];
-        public void AddAtc(string airport, int level, int frequency) => Calls.Add("add " + airport + " " + level + " " + frequency);
-        public void RemoveAtc(string airport, int level, int frequency) => Calls.Add("remove " + airport + " " + level + " " + frequency);
-    }
-
     sealed class FakeUi : ISessionUi
     {
-        public int SessionRefreshes;
-        public int HubRefreshes;
-        public int CommsChanges;
         public bool CommsVisible { get; set; }
         public bool AddressBookVisible { get; set; }
         public bool ShowsGlobalUsers { get; set; }
         public readonly List<string> Messages = [];
-        public void SessionChanged(int refreshes) => SessionRefreshes += refreshes;
-        public void HubsChanged(int refreshes) => HubRefreshes += refreshes;
-        public void CommsChanged() => CommsChanges++;
         public void ShowMessage(string message) => Messages.Add(message);
     }
 
@@ -179,7 +179,8 @@ namespace JoinFS.Tests.Session
         public Sim.Aircraft UserAircraft => null;
         public Sim.Aircraft FindUserAircraft(NodeId owner) => null;
         public void CountObjects(out ushort planes, out ushort helicopters, out ushort boats, out ushort vehicles) { planes = 1; helicopters = 2; boats = 3; vehicles = 4; }
-        public bool TryGetAirport(string code, out Main.Airport airport) { airport = default; return false; }
+        public readonly Dictionary<string, Main.Airport> Airports = [];
+        public bool TryGetAirport(string code, out Main.Airport airport) => Airports.TryGetValue(code, out airport);
     }
 
     /// <summary>The session's parts wired to fakes the way Network wires them to the app.</summary>
@@ -190,7 +191,6 @@ namespace JoinFS.Tests.Session
         public readonly FakeProfile Profile = new();
         public readonly FakeSim Sim = new();
         public readonly FakePolicy Policy = new();
-        public readonly FakeAtc Atc = new();
         public readonly FakeUi Ui = new();
         public readonly ManualClock Clock = new();
         public readonly FakeLog Log = new();
@@ -201,25 +201,29 @@ namespace JoinFS.Tests.Session
         public readonly HubDirectory Hubs;
         public readonly UserDirectory Users;
         public readonly HubHost Host;
+        public readonly AtcSession Stations;
 
         public SessionRig()
         {
             Clock.Advance(1000);
-            Peers = new PeerTable(Outbox, Session, Profile, Sim, Sim, Policy, Atc, Clock, Log);
+            Peers = new PeerTable(Outbox, Session, Profile, Sim, Sim, Policy, Clock, Log);
             Ingest = new SimIngest(Sim, Session, Profile, Policy, Peers, Outbox, Log);
             Hubs = new HubDirectory(Outbox, Session, Profile, Policy, EndPoints, Ui, Clock, Log);
             Users = new UserDirectory(Outbox, Session, Profile, Hubs, EndPoints, Ui, Clock, Log);
             Host = new HubHost(Outbox, Session, Profile, Sim, Peers, Hubs, Users, Clock, Log);
+            Stations = new AtcSession(Outbox, Session, Clock, Log);
             Peers.HubAnnounced += Hubs.SubmitHub;
+            Stations.StationChanged += Peers.OnAtcStation;
+            Stations.StationGone += Peers.OnAtcStationGone;
         }
 
         /// <summary>Metadata of a message from <paramref name="sender"/> at its default endpoint.</summary>
-        public static MessageMeta From(NodeId sender) => new() { Sender = sender, EndPoint = sender.ToEndPoint(sender.port) };
+        public static MessageMeta From(NodeId sender) => new() { Sender = sender, EndPoint = sender.ToEndPoint() };
     }
 
     sealed class FakeEndPoints : IEndPointResolver
     {
-        public IPEndPoint MakeEndPoint(NodeId node, ushort port) => node.ToEndPoint(port);
+        public IPEndPoint MakeEndPoint(LegacyNodeId node, ushort port) => node.ToEndPoint(port);
 
         public bool MakeEndPoint(string addressText, ushort port, out IPEndPoint endPoint)
         {
@@ -227,5 +231,9 @@ namespace JoinFS.Tests.Session
             endPoint = ok ? new IPEndPoint(address, port) : new IPEndPoint(0, 0);
             return ok;
         }
+
+        public readonly Dictionary<IPEndPoint, IReadOnlyList<IPEndPoint>> Candidates = [];
+
+        public void NoteCandidates(IPEndPoint primary, IReadOnlyList<IPEndPoint> candidates) => Candidates[primary] = candidates;
     }
 }

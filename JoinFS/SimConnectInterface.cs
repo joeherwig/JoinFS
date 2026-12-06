@@ -717,24 +717,6 @@ namespace JoinFS
             }
         }
 
-        public void SetWaypoint(uint simId)
-        {
-            if (!OnOwnerThread(() => SetWaypoint(simId))) return;
-            // initialise single waypoiny
-            SIMCONNECT_DATA_WAYPOINT[] wp = new SIMCONNECT_DATA_WAYPOINT[1];
-            wp[0].Flags = (uint)SIMCONNECT_WAYPOINT_FLAGS.SPEED_REQUESTED;
-#if !P3D
-            wp[0].percentThrottle = 0;
-#endif
-            wp[0].Latitude = 0;
-            wp[0].Longitude = 0;
-            // copy to object array
-            Object[] waypoint = new Object[wp.Length];
-            wp.CopyTo(waypoint, 0);
-            // set waypoint
-            SetData(Sim.Definitions.AIRCRAFT_WAYPOINTS, simId, waypoint);
-        }
-
         public void DoEvent(uint simId, Enum simEvent, uint data)
         {
             if (!OnOwnerThread(() => DoEvent(simId, simEvent, data))) return;
@@ -847,6 +829,13 @@ namespace JoinFS
             
         }
 
+        /// <summary>
+        /// Frames skipped between variable reads: every 8th frame, about 4-8 Hz at 30-60 fps.
+        /// Variables are broadcast every 0.2 s, so reading much faster gains nothing. (Was
+        /// PERIOD.SECOND with interval 1, i.e. every other second.)
+        /// </summary>
+        const uint VariableReadFrameInterval = 7;
+
         public void RequestVariable(Enum scRequest, Enum scDefinition, uint simId)
         {
             if (!OnOwnerThread(() => RequestVariable(scRequest, scDefinition, simId))) return;
@@ -854,8 +843,8 @@ namespace JoinFS
             {
                 try
                 {
-                    // request updates
-                    sc.RequestDataOnSimObject(scRequest, scDefinition, simId, SIMCONNECT_PERIOD.SECOND, SIMCONNECT_DATA_REQUEST_FLAG.CHANGED, 0, 1, 0);
+                    // request updates; CHANGED keeps an unchanged bundle off the wire
+                    sc.RequestDataOnSimObject(scRequest, scDefinition, simId, SIMCONNECT_PERIOD.VISUAL_FRAME, SIMCONNECT_DATA_REQUEST_FLAG.CHANGED, 0, VariableReadFrameInterval, 0);
                 }
                 catch (COMException ex)
                 {

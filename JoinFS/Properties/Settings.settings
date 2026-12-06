@@ -17,9 +17,6 @@
     <Setting Name="Nickname" Type="System.String" Scope="User">
       <Value Profile="(Default)" />
     </Setting>
-    <Setting Name="AtcAirport" Type="System.String" Scope="User">
-      <Value Profile="(Default)" />
-    </Setting>
     <Setting Name="SimBriefUsername" Type="System.String" Scope="User">
       <Value Profile="(Default)" />
     </Setting>
@@ -125,7 +122,10 @@
     <Setting Name="MainFormLocation" Type="System.Drawing.Point" Scope="User">
       <Value Profile="(Default)">-1, -1</Value>
     </Setting>
-    <Setting Name="HubsFormLocation" Type="System.Drawing.Point" Scope="User">
+    <Setting Name="MainWindowAnchor" Type="System.Drawing.Point" Scope="User">
+      <Value Profile="(Default)">-2147483648, -2147483648</Value>
+    </Setting>
+    <Setting Name="HubsFormLocation"Type="System.Drawing.Point" Scope="User">
       <Value Profile="(Default)">0, 0</Value>
     </Setting>
     <Setting Name="HubsFormSize" Type="System.Drawing.Size" Scope="User">
@@ -160,15 +160,6 @@
     </Setting>
     <Setting Name="SortAtcColumn" Type="System.Int32" Scope="User">
       <Value Profile="(Default)">0</Value>
-    </Setting>
-    <Setting Name="Euroscope" Type="System.Boolean" Scope="User">
-      <Value Profile="(Default)">False</Value>
-    </Setting>
-    <Setting Name="AtcFrequency" Type="System.Int32" Scope="User">
-      <Value Profile="(Default)">22800</Value>
-    </Setting>
-    <Setting Name="AtcLevel" Type="System.Int32" Scope="User">
-      <Value Profile="(Default)">2</Value>
     </Setting>
     <Setting Name="ListIgnoredHubs" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
@@ -266,9 +257,6 @@
     <Setting Name="ActivityCircle" Type="System.Int32" Scope="User">
       <Value Profile="(Default)">40</Value>
     </Setting>
-    <Setting Name="Atc" Type="System.Boolean" Scope="User">
-      <Value Profile="(Default)">False</Value>
-    </Setting>
     <Setting Name="Hub" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
     </Setting>
@@ -277,6 +265,12 @@
     </Setting>
     <Setting Name="WhazzupGlobal" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
+    </Setting>
+    <Setting Name="AtcFsd" Type="System.Boolean" Scope="User">
+      <Value Profile="(Default)">False</Value>
+    </Setting>
+    <Setting Name="AtcFsdPort" Type="System.UInt16" Scope="User">
+      <Value Profile="(Default)">6809</Value>
     </Setting>
     <Setting Name="Global" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
@@ -422,7 +416,19 @@
     <Setting Name="GenerateLiveries" Type="System.Boolean" Scope="User">
       <Value Profile="(Default)">False</Value>
     </Setting>
+    <Setting Name="Ipv6" Type="System.Boolean" Scope="User">
+      <Value Profile="(Default)">True</Value>
+    </Setting>
+    <Setting Name="Jfp2Only" Type="System.Boolean" Scope="User">
+      <Value Profile="(Default)">False</Value>
+    </Setting>
     <Setting Name="UnlinkedCslSources" Type="System.String" Scope="User">
+      <Value Profile="(Default)" />
+    </Setting>
+    <Setting Name="TabWindowPlaces" Type="System.String" Scope="User">
+      <Value Profile="(Default)" />
+    </Setting>
+    <Setting Name="UndockedTabs" Type="System.String" Scope="User">
       <Value Profile="(Default)" />
     </Setting>
   </Settings>

@@ -2,7 +2,7 @@ namespace JoinFS.UI.Models;
 
 public enum ConnectionState { Disconnected, Connecting, Connected }
 
-public enum HubStatus { Online, Password, Offline, Global }
+public enum HubStatus { Online, Password, Offline, Global, Unreachable }
 
 /// <summary>The sidebar tabs, in sidebar order. The README's ids are home|network|session|aircraft|objects|models|flightplan|recorder|chat|log|settings.</summary>
 public enum TabId { Home, Network, Session, Aircraft, Objects, Models, FlightPlan, Recorder, Chat, Monitor, Settings }
@@ -134,7 +134,11 @@ public sealed record ChatMessage(string From, string Text, string Callsign = "",
 
 /// <param name="Id">Names the aircraft to the recorder, for the aircraft of a loaded recording.</param>
 /// <param name="Skipped">The aircraft is left out of playback.</param>
-public sealed record RecordedAircraft(string Callsign, string Model, string Id = "", bool Skipped = false);
+/// <param name="TrafficId">
+/// The id the aircraft has in the traffic list (<see cref="AircraftInfo.Id"/>) while it plays, for Follow and Enter Cockpit. It is only
+/// listed there while it plays; null when it can never be.
+/// </param>
+public sealed record RecordedAircraft(string Callsign, string Model, string Id = "", bool Skipped = false, string? TrafficId = null);
 
 /// <summary>What the recorder is doing, as the transport shows it.</summary>
 /// <param name="Time">Where playback or recording is, in seconds. Zero when it is doing neither.</param>
@@ -165,6 +169,12 @@ public sealed record FlightPlanData(
 {
     /// <summary>No route fields filled: a cleared plan. The callsign, type and rules do not count, the aircraft has those anyway.</summary>
     public bool IsBlank => From.Length == 0 && To.Length == 0 && Route.Length == 0 && Remarks.Length == 0 && Altitude.Length == 0;
+
+    /// <summary>
+    /// Nothing filled at all, not even the callsign or type: the tab's Clear, which gives the plan back to the aircraft as the
+    /// simulator reports it. A plan with only a callsign or type typed in is the user's own and is kept as typed.
+    /// </summary>
+    public bool IsCleared => IsBlank && Callsign.Length == 0 && Type.Length == 0;
 }
 
 public sealed record UpdateInfo(string Version, string Url);

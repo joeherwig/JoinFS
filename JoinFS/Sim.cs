@@ -109,6 +109,8 @@ namespace JoinFS
         /// </summary>
         void RemoveFromListAndIndex(Obj obj)
         {
+            // a recorded object that leaves ends its track
+            main.recorder?.ObjectLeft(obj);
             objectList.Remove(obj);
             if (objectsByOwnerNetId.TryGetValue((obj.ownerNuid, obj.netId), out Obj indexed) && indexed == obj)
             {
@@ -234,6 +236,10 @@ namespace JoinFS
         // whether we've already attempted auto-network-join for the current simulator connection
         bool autoNetworkJoinAttempted = false;
 
+        // when the current connection started waiting for the models, and how long the automatic join waits for them at most
+        double autoNetworkJoinWaitStart = 0.0;
+        const double AUTO_JOIN_MODELS_TIMEOUT = 300.0;
+
         /// <summary>
         /// Connection attempts
         /// </summary>
@@ -333,6 +339,21 @@ namespace JoinFS
         }
 
         /// <summary>
+        /// The simulator's name in the names of its per-simulator files (models, specs, folders, matching...).
+        /// X-Plane's models are scanned and the plugin installed with the simulator stopped, so the X-Plane builds
+        /// name these files "X-Plane" whether or not the plugin is connected; <see cref="GetSimulatorName"/> stays
+        /// the name shown to the user, "Not connected" until the plugin connects.
+        /// </summary>
+        public string GetStorageName()
+        {
+#if XPLANE || CONSOLE
+            return main.settingsXplane ? "X-Plane" : Resources.Strings.NotConnected;
+#else
+            return GetSimulatorName();
+#endif
+        }
+
+        /// <summary>
         /// Get simulator version
         /// </summary>
         /// <returns></returns>
@@ -360,7 +381,7 @@ namespace JoinFS
             this.main = main;
 
             // per-model/per-simulator stores
-            heightAdjustmentStore = new HeightAdjustmentStore(main, () => Connected, GetSimulatorName);
+            heightAdjustmentStore = new HeightAdjustmentStore(main, () => Connected, GetStorageName);
             modelVariableStore = new ModelVariableStore(main);
 
 #if XPLANE || CONSOLE
@@ -598,7 +619,7 @@ namespace JoinFS
 
         /// <summary>
         /// Pull queued SimConnect messages (dispatched into Sim's callbacks on this thread - see
-        /// docs/sim-thread-architecture.md), then either close a connection a callback asked to
+        /// docs/sim/sim-thread-architecture.md), then either close a connection a callback asked to
         /// close, or steer objects once for the frames just received
         /// </summary>
         void PumpSimMessages()
@@ -654,16 +675,14 @@ namespace JoinFS
             }
 
             // check for ATC mode and no user aircraft
-            if (main.settingsAtc && userAircraft == null)
+            if (main.LocalAtc.Active && userAircraft == null)
             {
-                // get airport code
-                string code = main.settingsAtcAirport;
-                // check if airport is listed
-                if (main.airportList.TryGetValue(code, out var airport))
+                // the station's own position, else its airport's, when that is listed
+                if (main.TryGetLocalAtcPosition(out double atcLatitude, out double atcLongitude))
                 {
                     // convert to radians
-                    userLatitude = Math.Min(90.0, Math.Max(-90.0, airport.latitude)) * (Math.PI / 180.0);
-                    userLongitude = Math.Min(180.0, Math.Max(-180.0, airport.longitude)) * (Math.PI / 180.0);
+                    userLatitude = atcLatitude * (Math.PI / 180.0);
+                    userLongitude = atcLongitude * (Math.PI / 180.0);
                 }
             }
 
@@ -883,15 +902,6 @@ namespace JoinFS
                             obj.takeControl = false;
                             // take control of the object
                             simconnect.ReleaseControl(obj.simId, Requests.RELEASE_AI);
-
-                            // check for aircraft and ATC mode
-                            if (obj is Aircraft && main.settingsAtc)
-                            {
-                                // set waypoint
-                                simconnect.SetWaypoint(obj.simId);
-                                // update ATC ID
-                                SetAtcId(obj as Aircraft);
-                            }
                         }
 
 //                        // check for no aerobatics
@@ -1158,10 +1168,28 @@ namespace JoinFS
             {
                 // we just connected
                 autoNetworkJoinAttempted = false;
+                autoNetworkJoinWaitStart = main.ElapsedTime;
+            }
+            else if (previousConnected && !connectedNow)
+            {
+                // the next connection loads and scans its models again
+                main.ForgetSubstitutionLoaded();
             }
 
             if (connectedNow && !autoNetworkJoinAttempted)
             {
+                // the models come first: the join waits for the load and the scan of this connection to finish
+                // (a scan that never ends must not keep the pilot out of the network for good)
+                if (main.settingsConnectOnLaunch && !main.ModelsReady)
+                {
+                    if (main.ElapsedTime - autoNetworkJoinWaitStart < AUTO_JOIN_MODELS_TIMEOUT)
+                    {
+                        previousConnected = connectedNow;
+                        return;
+                    }
+                    main.MonitorEvent("Models not ready after " + AUTO_JOIN_MODELS_TIMEOUT + " s, joining anyway");
+                }
+
                 // only attempt once per connection
                 autoNetworkJoinAttempted = true;
 

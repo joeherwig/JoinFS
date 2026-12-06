@@ -1,14 +1,10 @@
-﻿﻿using System;
+﻿using System;
 using System.Collections.Generic;
-#if !CONSOLE
-using System.Windows.Forms;
-#endif
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using System.IO;
-using System.Drawing;
 using System.Net;
 using System.Configuration;
 using System.Globalization;
@@ -26,7 +22,8 @@ namespace JoinFS
         public const int DEFAULT_ACTIVITY_CIRCLE = 40;
         public const int DEFAULT_FOLLOW_DISTANCE = 80;
 
-        const int MAX_INSTANCES = 4;
+        /// <summary>Also the number of node key slots (<see cref="NodeKeyStore"/>).</summary>
+        public const int MAX_INSTANCES = 4;
 
         /// <summary>
         /// Current version
@@ -83,7 +80,7 @@ namespace JoinFS
         public Sim sim;
 
         /// <summary>
-        /// The sim thread: runs Sim and the Recorder (docs/sim-thread-architecture.md)
+        /// The sim thread: runs Sim and the Recorder (docs/sim/sim-thread-architecture.md)
         /// </summary>
         public SimService simService;
         public Network network;
@@ -92,8 +89,19 @@ namespace JoinFS
         public AddressBook addressBook;
         public Log log;
         public Monitor monitor;
-        public Euroscope euroscope;
         public Whazzup whazzup;
+        /// <summary>The FSD server for the ATC client on this PC; null while the listener is off</summary>
+        public AtcGateway atcGateway;
+        FsdListener atcListener;
+
+        /// <summary>
+        /// This node's ATC presence: the logged-in station, else inactive. Replaced as a
+        /// whole by <see cref="RefreshLocalAtc"/> on the app thread, so any thread reads it without a lock.
+        /// </summary>
+        public LocalAtc LocalAtc => localAtc;
+        volatile LocalAtc localAtc = LocalAtc.Inactive;
+        AtcStationInfo localAtcStation;
+
         public Notes notes;
         public Stats stats;
         public VariableMgr variableMgr;
@@ -106,8 +114,6 @@ namespace JoinFS
         public string settingsNickname = "";
         public bool settingsConnectOnLaunch = false;
         public int settingsActivityCircle = DEFAULT_ACTIVITY_CIRCLE;
-        public bool settingsAtc = false;
-        public string settingsAtcAirport = "";
         public bool settingsHub = false;
         public string settingsHubDomain = "";
         public string settingsHubName = "";
@@ -117,21 +123,29 @@ namespace JoinFS
         public int settingsHubRelays = MeshManager.DefaultRelayBudget;
         public string settingsPassword = "";
         public bool settingsWhazzup = false;
+        /// <summary>Let an ATC client on this PC connect (setting AtcFsd or -fsd), docs/ATC/atc-fsd-plan.md D3</summary>
+        public bool settingsAtcFsd = false;
+        /// <summary>The command line had <c>-atc</c> or <c>-airport</c>: logged once at startup</summary>
+        bool oldAtcArgument = false;
+        public ushort settingsAtcFsdPort = DEFAULT_ATC_FSD_PORT;
         public bool settingsWhazzupPublic = false;
+        public float settingsWhazzupDelay = 1.0f;
         public bool settingsMultiObjects = false;
-        public bool settingsMinimized = false;
         public bool settingsNoGui = false;
 
-        /// <summary>
-        /// Start the Avalonia UI, the default, and not the WinForms forms (-oldui). Builds with NEWUI only; the others always open the forms.
-        /// </summary>
-        public bool settingsNewUi = true;
         /// <summary>
         /// Language of the Avalonia UI (-lang de), instead of the system's
         /// </summary>
         public string settingsLanguage = "";
         public bool settingsNoSim = false;
+        /// <summary>Report a connected simulator to the network, so pilots send this node positions at the full rate (-feedfullrate)</summary>
+        public bool settingsFeedFullRate = false;
         public bool settingsLoop = false;
+
+        /// <summary>
+        /// Journal each new recording to a working file (docs/recording/jfs2), so it can be recovered after a crash; -no-jfs2 switches it off
+        /// </summary>
+        public bool settingsJfs2Capture = true;
         public bool settingsXplane = false;
         public bool settingsTcas = false;
         public bool settingsScan = false;
@@ -165,6 +179,18 @@ namespace JoinFS
 
         public string settingsLocalAddress = "";
 
+        /// <summary>Use IPv6 as well as IPv4 (the IPv6 setting; <c>-noipv6</c> turns it off for this run).</summary>
+        public bool settingsIpv6 = true;
+
+        /// <summary>Use IPv4 (<c>-noipv4</c> turns it off for this run, to test as an IPv6-only node; never stored).</summary>
+        public bool settingsIpv4 = true;
+
+        /// <summary>Join over legacy alone (<c>-legacyjoin</c> test switch, never stored), as before the stand-alone JFP2: by default a join asks over JFP2 first and over legacy after 2 s of silence.</summary>
+        public bool settingsLegacyJoin = false;
+
+        /// <summary>Hub setting (<c>Jfp2Only</c>, <c>-jfp2only</c> for this run): speak no legacy at all, so that only builds with the stand-alone JFP2 can join (scenario S12). Read when the network starts.</summary>
+        public bool settingsJfp2Only = false;
+
 #if CONSOLE
         public bool settingsBackground = false;
         public int settingsBackgroundDelay = 100;
@@ -181,6 +207,11 @@ namespace JoinFS
         /// shutdown JoinFS
         /// </summary>
         public string shutdown = null;
+
+        /// <summary>
+        /// Why the start failed, when it did: the window never opens, so Main shows it in a message box
+        /// </summary>
+        public string startupError = null;
 
         /// <summary>
         /// Multithreading lock object
@@ -224,12 +255,14 @@ namespace JoinFS
             }
 
             // close systems
+            atcListener?.Dispose();
+            atcGateway?.Shutdown();
             if (network != null)
             {
                 // leave session and stop the network thread
                 network.Shutdown();
                 // monitor
-                MonitorEvent("Closed UDP port " + network.LocalId.port);
+                MonitorEvent("Closed UDP port " + network.Snapshot.Port);
             }
 #if CONSOLE
             webSocketServer?.Close();
@@ -274,8 +307,6 @@ namespace JoinFS
                 settingsNickname = Settings.Default.Nickname;
                 settingsConnectOnLaunch = Settings.Default.ConnectOnLaunch;
                 settingsActivityCircle = Settings.Default.ActivityCircle;
-                settingsAtc = Settings.Default.Atc;
-                settingsAtcAirport = Settings.Default.AtcAirport.ToUpper();
                 settingsHub = Settings.Default.Hub;
                 settingsHubDomain = Settings.Default.HubAddress;
                 settingsHubName = Settings.Default.HubName;
@@ -285,7 +316,11 @@ namespace JoinFS
                 settingsPassword = Settings.Default.Password;
                 settingsWhazzup = Settings.Default.Whazzup;
                 settingsWhazzupPublic = Settings.Default.WhazzupGlobal;
+                settingsAtcFsd = Settings.Default.AtcFsd;
+                settingsAtcFsdPort = Settings.Default.AtcFsdPort;
                 settingsMultiObjects = Settings.Default.MultipleObjectsEveryone;
+                settingsIpv6 = Settings.Default.Ipv6;
+                settingsJfp2Only = Settings.Default.Jfp2Only;
                 settingsLoop = Settings.Default.Loop;
                 settingsXplane = Settings.Default.XPlane;
                 settingsTcas = Settings.Default.TCAS;
@@ -350,6 +385,11 @@ namespace JoinFS
                                 settingsLoop = true;
                                 break;
 
+                            case "-no-jfs2":
+                                // no working file, so no recovery after a crash
+                                settingsJfs2Capture = false;
+                                break;
+
                             case "-create":
                                 // create network
                                 doCreate = true;
@@ -389,6 +429,26 @@ namespace JoinFS
                             case "-hub":
                                 // enable hub mode
                                 settingsHub = true;
+                                break;
+
+                            case "-noipv4":
+                                // IPv6 only: this instance behaves as a node with no IPv4 route (test switch)
+                                settingsIpv4 = false;
+                                break;
+
+                            case "-legacyjoin":
+                                // join over legacy alone, to compare with the JFP2 join (test switch)
+                                settingsLegacyJoin = true;
+                                break;
+
+                            case "-jfp2only":
+                                // a JFP2-only hub, whatever the setting says (test switch)
+                                settingsJfp2Only = true;
+                                break;
+
+                            case "-noipv6":
+                                // IPv4 only, whatever the IPv6 setting says
+                                settingsIpv6 = false;
                                 break;
 
                             case "-localaddress":
@@ -507,19 +567,14 @@ namespace JoinFS
                                 break;
 
                             case "-atc":
-                                // enable ATC mode
-                                settingsAtc = true;
+                                // the old manual ATC mode is gone (docs/ATC/atc-fsd-plan.md D11): accepted and ignored, with a log line
+                                oldAtcArgument = true;
                                 break;
 
                             case "-airport":
-                                // next parameter
+                                oldAtcArgument = true;
+                                // its value is skipped too
                                 index++;
-                                // check for parameter
-                                if (index < args.Length)
-                                {
-                                    // write airport
-                                    settingsAtcAirport = args[index][..Math.Min(4, args[index].Length)].ToUpper();
-                                }
                                 break;
 
                             case "-autobroadcast":
@@ -532,13 +587,18 @@ namespace JoinFS
                                 Settings.Default.LowBandwidth = true;
                                 break;
 
-                            case "-minimize":
-                                // minimize
-                                settingsMinimized = true;
-                                break;
-
                             case "-global":
                                 doGlobal = true;
+                                break;
+
+                            case "-fsd":
+                                // let an ATC client connect, on the port that may follow
+                                settingsAtcFsd = true;
+                                if (index + 1 < args.Length && ushort.TryParse(args[index + 1], NumberStyles.None, CultureInfo.InvariantCulture, out ushort fsdPort) && fsdPort > 0)
+                                {
+                                    settingsAtcFsdPort = fsdPort;
+                                    index++;
+                                }
                                 break;
 
                             case "-whazzup":
@@ -550,22 +610,31 @@ namespace JoinFS
                                 settingsWhazzupPublic = true;
                                 break;
 
+                            case "-whazzupdelay":
+                                // next parameter
+                                index++;
+                                // check for parameter
+                                if (index < args.Length)
+                                {
+                                    // update whazzup delay (finite, clamped); anything else keeps the default
+                                    if (Whazzup.TryParseDelay(args[index], out float delay))
+                                    {
+                                        settingsWhazzupDelay = delay;
+                                    }
+                                }
+                                break;
+
                             case "-nosim":
                                 settingsNoSim = true;
                                 settingsConnectOnLaunch = false;
                                 break;
 
+                            case "-feedfullrate":
+                                settingsFeedFullRate = true;
+                                break;
+
                             case "-nogui":
                                 settingsNoGui = true;
-                                break;
-
-                            case "-newui":
-                                // the default; accepted so that scripts written when it had to be asked for keep working
-                                settingsNewUi = true;
-                                break;
-
-                            case "-oldui":
-                                settingsNewUi = false;
                                 break;
 
                             case "-lang":
@@ -773,17 +842,15 @@ namespace JoinFS
                                 Console.WriteLine("  --loop                 " + Resources.Strings.Tip_Loop);
                                 Console.WriteLine("  --activitycircle <nm>  " + Resources.Strings.Options_ActivityCircle);
                                 Console.WriteLine("  --follow <nm>          " + Resources.Strings.Options_Follow);
-                                Console.WriteLine("  --atc                  " + Resources.Strings.Options_Atc);
-                                Console.WriteLine("  --airport <code>       " + Resources.Strings.Options_Airport);
                                 Console.WriteLine("  --lowbandwidth         " + Resources.Strings.Tip_LowBandwidth);
+                                Console.WriteLine("  --fsd [port]           " + Resources.Strings.Tip_AtcFsd);
                                 Console.WriteLine("  --whazzup              " + Resources.Strings.Tip_Whazzup);
                                 Console.WriteLine("  --whazzup-public       " + Resources.Strings.Tip_WhazzupGlobal);
-                                Console.WriteLine("  --minimize             " + Resources.Strings.Options_Minimize);
+                                Console.WriteLine("  --whazzupdelay <sec>   " + Resources.Strings.Options_WhazzupDelay);
                                 Console.WriteLine("  --background           " + Resources.Strings.Options_Background);
                                 Console.WriteLine("  --backgrounddelay <ms> Idle delay of the --background shutdown poll (default 100, 0 to spin)");
                                 Console.WriteLine("  --nosim                " + Resources.Strings.Options_NoSim);
                                 Console.WriteLine("  --nogui                " + Resources.Strings.Options_NoGui);
-                                Console.WriteLine("  --oldui                Open the old forms instead of the new user interface");
                                 Console.WriteLine("  --multiobjects         " + Resources.Strings.Tip_MultiObjects);
                                 Console.WriteLine("  --simfolder \"<folder>\" " + Resources.Strings.Options_SimFolder);
                                 Console.WriteLine("  --scan                 " + Resources.Strings.ScanForModels);
@@ -799,6 +866,7 @@ namespace JoinFS
                                 Console.WriteLine("  --comswebhookmethod    HTTP method for COM webhook (POST|PUT|PATCH|GET, default PUT)");
                                 Console.WriteLine("  --websocket            Enable WebSocket server broadcasting aircraft data");
                                 Console.WriteLine("  --websocketport <port> WebSocket server port (default 8765)");
+                                Console.WriteLine("  --feedfullrate         Ask pilots for positions at the full 20 Hz rate (a node without simulator gets 1 in 32), for a smooth WebSocket feed");
                                 Console.WriteLine("  --websocketlog         Log WebSocket events and webhook calls (default false)");
                                 Console.WriteLine("  --elevatedplatformrecognition <true|false>       Confirm on-ground mismatches (any aircraft type) against local radar altitude instead of always trusting local terrain mesh (default true)");
                                 Console.WriteLine("  --elevatedplatformthreshold <cm>                 Minimum elevation mismatch before elevated platform recognition engages (default 50)");
@@ -877,7 +945,7 @@ namespace JoinFS
                 }
                 catch (Exception ex)
                 {
-                    ShowMessage(ex.Message);
+                    ShowMessage(FileErrorMessage(ex));
                 }
 
                 // read guid
@@ -937,55 +1005,40 @@ namespace JoinFS
                 // try to resolve the simulator folder from the simulator's own recorded
                 // install location before ever asking the user - see SimPathDetector
 #if FS2020
-                if (substitution.EnsureFoldersConfigured("Microsoft Flight Simulator 2020", out string fs2020SimName) == false)
-                {
-                    scheduleSimFolderPrompt = true;
-                    pendingSimFolderName = fs2020SimName;
-                }
+                substitution.EnsureFoldersConfigured("Microsoft Flight Simulator 2020", out _);
                 // no eager scan here - the FS2020 addons list isn't loaded until the sim connects
 #elif FS2024
-                if (substitution.EnsureFoldersConfigured("Microsoft Flight Simulator 2024", out string fs2024SimName) == false)
-                {
-                    scheduleSimFolderPrompt = true;
-                    pendingSimFolderName = fs2024SimName;
-                }
+                substitution.EnsureFoldersConfigured("Microsoft Flight Simulator 2024", out _);
                 // no eager scan here - FS2024 community models come from a live SimConnect request
 #elif FSX
                 if (substitution.EnsureFoldersConfigured("Microsoft Flight Simulator X", out string fsxSimName))
                 {
                     substitution.Scan(false, fsxSimName);
                 }
-                else
-                {
-                    scheduleSimFolderPrompt = true;
-                    pendingSimFolderName = fsxSimName;
-                }
 #elif P3D
                 if (substitution.EnsureFoldersConfigured("Prepar3D v5", out string p3dSimName))
                 {
                     substitution.Scan(false, p3dSimName);
-                }
-                else
-                {
-                    scheduleSimFolderPrompt = true;
-                    pendingSimFolderName = p3dSimName;
                 }
 #elif XPLANE
                 if (substitution.EnsureFoldersConfigured("X-Plane", out string xplaneSimName))
                 {
                     substitution.Scan(false, xplaneSimName);
                 }
-                else
-                {
-                    scheduleSimFolderPrompt = true;
-                    pendingSimFolderName = xplaneSimName;
-                }
 #endif
 #endif
                 recorder = new Recorder(this);
                 addressBook = new AddressBook(this);
-                euroscope = new Euroscope(this);
                 whazzup = new Whazzup(this);
+                if (settingsAtcFsd)
+                {
+                    StartAtcFsd();
+                }
+                RefreshLocalAtc();
+                if (oldAtcArgument)
+                {
+                    MonitorEvent("The command-line options -atc and -airport no longer do anything: to control, log in with an ATC client (for example EuroScope) and start JoinFS with -fsd or turn on the ATC client connection in Settings");
+                }
                 notes = new Notes(this);
                 stats = new Stats();
                 variableMgr = new VariableMgr(this);
@@ -1098,7 +1151,7 @@ namespace JoinFS
                             if (reader != null)
                             {
                                 // read recording
-                                recorder.Read(reader);
+                                recorder.Load(recorder.Parse(reader), false);
                                 // start playing
                                 recorder.StartPlay();
                             }
@@ -1133,7 +1186,9 @@ namespace JoinFS
             }
             catch (Exception ex)
             {
-                shutdown = "ERROR - " + ex.Message;
+                MonitorEvent("Startup failed: " + ex);
+                startupError = FileErrorMessage(ex);
+                shutdown = "ERROR - " + startupError;
             }
         }
 
@@ -1229,8 +1284,29 @@ namespace JoinFS
         /// </summary>
         public void ScheduleSubstitutionLoad()
         {
+            substitutionLoaded = false;
             scheduleSubstitutionLoad = true;
         }
+
+        /// <summary>
+        /// The substitution load of the current simulator connection has run to its end
+        /// </summary>
+        volatile bool substitutionLoaded = false;
+
+        /// <summary>
+        /// The simulator went away: its models must be loaded again before anything waits on them
+        /// </summary>
+        public void ForgetSubstitutionLoaded()
+        {
+            substitutionLoaded = false;
+        }
+
+        /// <summary>
+        /// The models of the simulator are loaded, scanned (when the scan on connection is set) and matched (any thread).
+        /// Whatever needs the models, like the automatic join of the network, waits for this.
+        /// </summary>
+        public bool ModelsReady => substitutionLoaded && !scheduleSubstitutionLoad && !substitutionLoadRunning
+            && !scheduleSubstitutionMatch && !(substitution?.ScanRunning ?? false);
 
         /// <summary>
         /// Schedule substitution load
@@ -1272,6 +1348,126 @@ namespace JoinFS
             scheduleHeightAdjustmentSave = true;
         }
 
+        /// <summary>The port an ATC client connects to, unless set</summary>
+        public const ushort DEFAULT_ATC_FSD_PORT = 6809;
+
+        /// <summary>
+        /// Start the listener for the ATC client on this PC and the gateway behind it. Nothing exists before this runs (D3).
+        /// </summary>
+        void StartAtcFsd()
+        {
+            atcFsdFailed = false;
+            uint vuidSquawk = VariableMgr.CreateVuid("transponder code:1");
+            // stage 9 (Variables.cs): MSFS sends its state as "transponder state:1", X-Plane under its dataref name, because the two
+            // number the states differently; the ident is one variable. A node that sends none of them is "unknown", shown as mode C.
+            uint vuidState = VariableMgr.CreateVuid("transponder state:1");
+            uint vuidXPlaneState = VariableMgr.CreateVuid("sim/cockpit/radios/transponder_mode");
+            uint vuidIdent = VariableMgr.CreateVuid("transponder ident:1");
+            var traffic = new SimViewTraffic(
+                () => sim?.View,
+                () => network?.LocalId ?? default,
+                nuid => network?.Peers.GetNodeName(nuid) ?? "",
+                aircraft => aircraft.variableSet?.GetInteger(vuidSquawk) ?? 0,
+                aircraft =>
+                {
+                    VariableMgr.Set variables = aircraft.variableSet;
+                    if (variables == null) return (AtcTransponder.Unknown, false);
+                    AtcTransponder mode =
+                        variables.TryGetInteger(vuidState, out int msfs) ? SimViewTraffic.FromMsfs(msfs) :
+                        variables.TryGetInteger(vuidXPlaneState, out int xplane) ? SimViewTraffic.FromXPlane(xplane) :
+                        AtcTransponder.Unknown;
+                    return (mode, variables.GetInteger(vuidIdent) != 0);
+                });
+            var gateway = new AtcGateway(MonitorEvent, traffic, network?.Atc);
+            var listener = new FsdListener(gateway, EnqueueCommand, MonitorEvent);
+            if (listener.Start(settingsAtcFsdPort))
+            {
+                atcGateway = gateway;
+                atcListener = listener;
+            }
+            else
+            {
+                listener.Dispose();
+                gateway.Shutdown();
+                atcFsdFailed = true;
+            }
+        }
+
+        /// <summary>The listener was asked for and could not be opened (the port is in use). Read under <see cref="conch"/>.</summary>
+        bool atcFsdFailed;
+
+        /// <summary>The port the ATC client listener is open on, or 0 while it is off. Read under <see cref="conch"/>.</summary>
+        public int AtcFsdPort => atcListener?.Port ?? 0;
+
+        /// <summary>See <see cref="atcFsdFailed"/>.</summary>
+        public bool AtcFsdFailed => atcFsdFailed;
+
+        /// <summary>
+        /// Turn the ATC client connection on or off, or move it to another port, while JoinFS runs (the settings card, plan stage 5).
+        /// Off closes the port and disconnects the client; the station goes with it. App thread only: the UI posts it with
+        /// <see cref="EnqueueCommand"/>.
+        /// </summary>
+        public void SetAtcFsd(bool enabled, ushort port)
+        {
+            settingsAtcFsd = enabled;
+            settingsAtcFsdPort = port;
+
+            atcListener?.Dispose();
+            atcListener = null;
+            atcGateway?.Shutdown();
+            atcGateway = null;
+            atcFsdFailed = false;
+
+            if (enabled)
+            {
+                StartAtcFsd();
+            }
+            // the station is gone (or never was): LocalAtc goes back to inactive, and peers are told
+            RefreshLocalAtc();
+        }
+
+        /// <summary>
+        /// Work out <see cref="LocalAtc"/> again, from the station (docs/ATC/atc-fsd-plan.md, stage 3).
+        /// The work loop calls it when the station changes. App thread (or startup).
+        /// A change a peer can see goes out as a <c>PeerInfo</c> at once.
+        /// </summary>
+        public void RefreshLocalAtc()
+        {
+            AtcStationInfo station = atcGateway?.Station;
+            LocalAtc next = LocalAtc.Resolve(station);
+            LocalAtc before = localAtc;
+            localAtcStation = station;
+            if (next == before) return;
+            localAtc = next;
+            if (!next.SamePresenceAs(before))
+            {
+                network?.Peers.SendPeerInfoToAll();
+            }
+        }
+
+        /// <summary>
+        /// Where this node's controller is, in degrees: the station's own position, else its airport's. False when neither is known.
+        /// </summary>
+        public bool TryGetLocalAtcPosition(out double latitude, out double longitude)
+        {
+            LocalAtc atc = localAtc;
+            if (atc.HasPosition)
+            {
+                latitude = Math.Min(90.0, Math.Max(-90.0, atc.Latitude));
+                longitude = Math.Min(180.0, Math.Max(-180.0, atc.Longitude));
+                return true;
+            }
+            if (airportList.TryGetValue(atc.Airport, out Airport airport))
+            {
+                latitude = Math.Min(90.0, Math.Max(-90.0, airport.latitude));
+                longitude = Math.Min(180.0, Math.Max(-180.0, airport.longitude));
+                return true;
+            }
+            latitude = 0.0;
+            longitude = 0.0;
+            return false;
+        }
+
         private readonly ConcurrentQueue<Action> _commandQueue = new();
 
         // Call this helper method instead of setting 'schedule* = true'
@@ -1282,7 +1478,7 @@ namespace JoinFS
 
         /// <summary>
         /// A UI command for the simulator: run <paramref name="command"/> on the sim thread, then
-        /// publish a new snapshot and refresh the windows that show it. Does nothing without a sim.
+        /// publish a new snapshot. Does nothing without a sim.
         /// </summary>
         public void SimCommand(Action<Sim> command)
         {
@@ -1292,11 +1488,6 @@ namespace JoinFS
             {
                 command(target);
                 target.MarkViewDirty();
-#if !SERVER && !CONSOLE
-                // twice: the first may run before the new snapshot is published
-                aircraftForm?.refresher.Schedule(2);
-                objectsForm?.refresher.Schedule(2);
-#endif
             });
         }
 
@@ -1344,8 +1535,9 @@ namespace JoinFS
                 {
                     // Sim and the Recorder run on the sim thread (SimService)
                     network.DoWork();
-                    euroscope.DoWork();
                     whazzup.DoWork();
+                    atcGateway?.Tick((long)(ElapsedTime * 1000.0));
+                    if (!ReferenceEquals(atcGateway?.Station, localAtcStation)) RefreshLocalAtc();
                     notes.DoWork();
 #if CONSOLE
                     webhookService?.DoWork();
@@ -1394,13 +1586,15 @@ namespace JoinFS
                             }
                             finally
                             {
+                                // Load() calls Scan() when settingsScan is true, and Scan() calls Match()
+                                // If Scan() was not called, we need to call Match() to load matching data from file
+                                if (!settingsScan)
+                                {
+                                    scheduleSubstitutionMatch = true;
+                                }
+                                // both before the running flag drops, so ModelsReady never sees a gap
+                                substitutionLoaded = true;
                                 substitutionLoadRunning = false;
-                            }
-                            // Load() calls Scan() when settingsScan is true, and Scan() calls Match()
-                            // If Scan() was not called, we need to call Match() to load matching data from file
-                            if (!settingsScan)
-                            {
-                                scheduleSubstitutionMatch = true;
                             }
                         });
                     }
@@ -1540,14 +1734,12 @@ namespace JoinFS
         /// Show UI messages
         /// </summary>
         public volatile string scheduleShowMessage = null;
-        public volatile bool scheduleAskSimConnect = false;
-        public volatile bool scheduleNickname = false;
-        public volatile bool scheduleLogin = false;
-        public volatile bool scheduleFlightPlan = false;
-        public volatile bool scheduleScanForModels = false;
+
+        /// <summary>
+        /// A short line for the status strip that goes by itself (how many models a scan found). Not a message: nothing has to be read or answered.
+        /// </summary>
+        public volatile string scheduleShowStatus = null;
         public volatile bool scheduleAskPlugin = false;
-        public volatile bool scheduleSimFolderPrompt = false;
-        public volatile string pendingSimFolderName = null;
 
         /// <summary>
         /// Show message to the user
@@ -1561,6 +1753,16 @@ namespace JoinFS
             // check if not showing message
             // schedule message
             scheduleShowMessage ??= message;
+        }
+
+        /// <summary>
+        /// The message for a failed file or folder operation. Windows refuses a write in Documents with "access denied"
+        /// also when the permissions are fine, if Controlled folder access or an antivirus blocks JoinFS (#214), so that
+        /// case says where to look.
+        /// </summary>
+        public static string FileErrorMessage(Exception ex)
+        {
+            return ex is UnauthorizedAccessException ? ex.Message + Environment.NewLine + Environment.NewLine + Resources.Strings.WriteDenied : ex.Message;
         }
 
 #region Airport
@@ -1629,194 +1831,30 @@ namespace JoinFS
 
 #endregion
 
-#region Forms
-
-
-#if !CONSOLE
         /// <summary>
-        /// global font
+        /// The first run with a user interface: X-Plane installs its plugin into the X-Plane folder it finds, and asks only when it
+        /// finds none or the install fails
         /// </summary>
-        public Font dataFont = new("Verdana", 9.0f);
-
-        /// <summary>
-        /// application icon
-        /// </summary>
-        public Icon icon = null;
-
-        /// <summary>
-        /// Forms
-        /// </summary>
-        public MainForm mainForm = null;
-        public HubsForm hubsForm = null;
-        public AddressBookForm addressBookForm = null;
-#if !SERVER
-        public AtcForm atcForm = null;
-        public AircraftForm aircraftForm = null;
-        public ObjectsForm objectsForm = null;
-        public MatchingForm matchingForm = null;
-#endif
-        public SessionForm sessionForm = null;
-        public RecorderForm recorderForm = null;
-        public MonitorForm monitorForm = null;
-        public ShortcutsForm shortcutsForm = null;
-        public OptionsForm optionsForm = null;
-
-        /// <summary>
-        /// Open all forms
-        /// </summary>
-        public void OpenForms()
+        public void HandleFirstRun()
         {
-            try
-            {
-                // load application icon
-                icon = Properties.Resources.App;
-            }
-            catch (Exception ex)
-            {
-                ShowMessage("ERROR - Failed to load application icon - " + ex.Message);
-            }
-
-#if EVAL
-            // show message
-            MessageBox.Show("For evaluation purposes only", Application.ProductName);
-#endif
-
-            // check for first run
             if (Settings.Default.FirstRun)
             {
-                // no longer first run
                 Settings.Default.FirstRun = false;
-
-                // check for no simulator option
+#if XPLANE
                 if (settingsNoSim == false)
                 {
-#if XPLANE
-                    // install plugin
-                    scheduleAskPlugin = true;
-#endif
-                    // install SimConnect
-                    // scheduleAskSimConnect = true;
+                    if (sim?.xplane != null)
+                    {
+                        sim.xplane.InstallPluginOrAsk();
+                    }
+                    else
+                    {
+                        scheduleAskPlugin = true;
+                    }
                 }
-            }
-
-            // create forms
-            addressBookForm = new AddressBookForm(this);
-#if !SERVER
-            aircraftForm = new AircraftForm(this);
-            objectsForm = new ObjectsForm(this);
-            atcForm = new AtcForm(this);
-            matchingForm = new MatchingForm(this);
 #endif
-            recorderForm = new RecorderForm(this);
-            sessionForm = new SessionForm(this);
-            monitorForm = new MonitorForm(this);
-            shortcutsForm = new ShortcutsForm(this);
-            optionsForm = new OptionsForm(this);
-#if !NO_HUBS
-            hubsForm = new HubsForm(this);
-#endif
-            mainForm = new MainForm(this);
-
-            mainForm.Show();
-
-#if !NO_HUBS
-            // hide hubs initially
-            if (Settings.Default.HubsFormOpen)
-            {
-                hubsForm.Show();
-            }
-            else
-            {
-                hubsForm.Hide();
-            }
-#endif
-            if (Settings.Default.BookmarksFormOpen)
-            {
-                addressBookForm.Show();
-            }
-            else
-            {
-                addressBookForm.Hide();
-            }
-#if !SERVER
-            if (Settings.Default.AircraftFormOpen)
-            {
-                aircraftForm.Show();
-            }
-            else
-            {
-                aircraftForm.Hide();
-            }
-            if (Settings.Default.ObjectsFormOpen)
-            {
-                objectsForm.Show();
-            }
-            else
-            {
-                objectsForm.Hide();
-            }
-            if (Settings.Default.AtcFormOpen)
-            {
-                atcForm.Show();
-            }
-            else
-            {
-                atcForm.Hide();
-            }
-            if (Settings.Default.MatchingFormOpen)
-            {
-                matchingForm.Show();
-            }
-            else
-            {
-                matchingForm.Hide();
-            }
-#endif
-            if (Settings.Default.RecorderFormOpen)
-            {
-                recorderForm.Show();
-            }
-            else
-            {
-                recorderForm.Hide();
-            }
-            if (Settings.Default.SessionFormOpen)
-            {
-                sessionForm.Show();
-            }
-            else
-            {
-                sessionForm.Hide();
-            }
-            if (Settings.Default.MonitorFormOpen)
-            {
-                monitorForm.Show();
-            }
-            else
-            {
-                monitorForm.Hide();
-            }
-            if (Settings.Default.ShortcutsFormOpen)
-            {
-                shortcutsForm.Show();
-            }
-            else
-            {
-                shortcutsForm.Hide();
-            }
-            if (Settings.Default.OptionsFormOpen)
-            {
-                optionsForm.Show();
-            }
-            else
-            {
-                optionsForm.Hide();
             }
         }
-
-#endif
-
-#endregion
 
         /// <summary>
         /// Already attempted a used password
@@ -1835,10 +1873,6 @@ namespace JoinFS
             attempedUsedPassword = false;
             // send out a request for the end point
             network.ScheduleJoinUser(uuid);
-#if !CONSOLE
-            // update window
-            mainForm ?. RefreshNetwork();
-#endif
         }
 
         /// <summary>
@@ -1853,10 +1887,6 @@ namespace JoinFS
             attempedUsedPassword = false;
             // join session
             network.ScheduleJoin(endPoint, 0);
-#if !CONSOLE
-            // update window
-            mainForm ?. RefreshNetwork();
-#endif
         }
 
         /// <summary>
@@ -1865,14 +1895,6 @@ namespace JoinFS
         /// <param name="addressText"></param>
         public void Join(string addressText)
         {
-#if !CONSOLE
-            // refresh join box
-            if (mainForm != null)
-            {
-                mainForm.refreshJoinCombo = true;
-            }
-#endif
-
             // check for hub mode
             if (settingsHub)
             {
@@ -1901,10 +1923,6 @@ namespace JoinFS
                 network.ScheduleLeave();
                 // schedule join
                 network.ScheduleJoinGlobal();
-#if !CONSOLE
-                // update window
-                mainForm ?. RefreshNetwork();
-#endif
                 // finished
                 return;
             }
@@ -1950,48 +1968,42 @@ namespace JoinFS
                     return;
                 }
 
+                // an entry whose address did not resolve has no endpoint
+                if (entry.endPoint.Port == 0 || entry.endPoint.Address.Equals(IPAddress.Any))
+                {
+                    MonitorEvent("Cannot join '" + addressText + "': its address is not an IP address, nor a host name that resolves to one");
+                    return;
+                }
+
                 // join endpoint
                 Join(entry.endPoint);
                 // done
                 return;
             }
 
-            // parse ip address
-            string[] parts = addressText.Split(':');
-
-            // check for ip address
-            if (parts.Length > 0)
+            // an IP address (IPv4, or IPv6 in brackets) or a host name, with an optional port
+            DialAddresses.Result dial;
+            lock (conch)
             {
-                // get remote port
-                int remotePort = Network.DEFAULT_PORT;
-                if (parts.Length > 1 && Int32.TryParse(parts[1], NumberStyles.Number, CultureInfo.InvariantCulture, out remotePort) == false)
+                dial = network.Bootstrap.Dial(addressText, Network.DEFAULT_PORT);
+            }
+            if (dial.Failure == DialAddresses.Failure.InvalidPort)
+            {
+                ShowMessage(Resources.Strings.InvalidPortPrefix + " '" + dial.BadPort + "'. " + Resources.Strings.InvalidPortSuffix);
+                return;
+            }
+            if (dial.Failure == DialAddresses.Failure.None)
+            {
+                IPEndPoint first;
+                lock (conch)
                 {
-                    ShowMessage(Resources.Strings.InvalidPortPrefix + " '" + parts[1] + "'. " + Resources.Strings.InvalidPortSuffix);
+                    // the same endpoint (and so the same dial list) the address book and the hub list use for this text
+                    network.Bootstrap.MakeEndPoint(addressText, Network.DEFAULT_PORT, out first);
                 }
-                else
-                {
-                    if (IPAddress.TryParse(parts[0], out IPAddress address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-                    {
-                        // join endpoint
-                        Join(new IPEndPoint(address, remotePort));
-                        // done
-                        return;
-                    }
-
-                    bool result = false;
-                    lock (conch)
-                    {
-                        result = network.Bootstrap.DnsLookup(parts[0], out address);
-                    }
-                    // try DNS lookup
-                    if (result)
-                    {
-                        // join endpoint
-                        Join(new IPEndPoint(address, remotePort));
-                        // done
-                        return;
-                    }
-                }
+                // join endpoint
+                Join(first);
+                // done
+                return;
             }
 
             // failed
@@ -2081,7 +2093,7 @@ namespace JoinFS
                     line += " " + network.Peers.GetNodeSimulator(node.Key);
                     // network (transport) protocol indicator - distinct from the application
                     // GetNodeVersion above, as described by the protocol plugins
-                    line += " " + (network.Snapshot.Peer(node.Key)?.LinkState.ToDisplay() ?? "Pending");
+                    line += " " + (network.Snapshot.Peer(node.Key) is { } peerSnapshot ? peerSnapshot.LinkState.ToDisplay(peerSnapshot.Family) : "Pending");
                     MonitorEvent(line);
                 }
                 MonitorEvent("Total " + (1 + network.Peers.Nodes.Count) + " user(s)");
@@ -2361,20 +2373,40 @@ namespace JoinFS
         //    }
         //}
 
+#if !CONSOLE
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool AttachConsole(int processId);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+        const uint MB_ICONERROR = 0x10;
+#endif
+
         /// <summary>
         /// The main entry point for the application.
         /// </summary>
         [STAThread]
         static void Main()
         {
+            // a conversion of old recordings needs neither the application nor a simulator (docs/recording/jfs2/recorder-v2-design.md section 8)
+            if (JoinFS.Recording.Jfs2Convert.FilesOf(Environment.GetCommandLineArgs()[1..]) is { } convertFiles)
+            {
+#if !CONSOLE
+                // a windowed program has no console of its own: write to the one that started it
+                AttachConsole(-1);
+#endif
+                Environment.Exit(JoinFS.Recording.Jfs2Convert.Run(convertFiles, Console.Out));
+            }
+
             Main main = new();
 
             // log any unhandled exception before the process dies, instead of silently vanishing with
-            // no trace at all - confirmed no handler existed before this. Covers three distinct ways an
-            // exception can otherwise go unlogged: a genuinely fatal unhandled exception on any thread,
-            // one escaping WinForms' UI message loop, and one from a fire-and-forget Task.Run that's
-            // never awaited/observed (which, unlike the other two, doesn't even crash the process by
-            // default - it just silently disappears).
+            // no trace at all - confirmed no handler existed before this. Covers two distinct ways an
+            // exception can otherwise go unlogged: a genuinely fatal unhandled exception on any thread, and
+            // one from a fire-and-forget Task.Run that's never awaited/observed (which, unlike the first,
+            // doesn't even crash the process by default - it just silently disappears). The UI thread's
+            // are logged by UiHost.
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
                 main.MonitorEvent("FATAL unhandled exception (terminating=" + e.IsTerminating + "): " + (e.ExceptionObject as Exception)?.ToString());
@@ -2384,12 +2416,6 @@ namespace JoinFS
                 main.MonitorEvent("Unobserved background task exception: " + e.Exception);
                 e.SetObserved();
             };
-#if !CONSOLE
-            Application.ThreadException += (sender, e) =>
-            {
-                main.MonitorEvent("Unhandled UI thread exception: " + e.Exception);
-            };
-#endif
 
             // check for gui
             if (main.settingsNoGui)
@@ -2427,25 +2453,18 @@ namespace JoinFS
 #endif
                 }
             }
-#if NEWUI
-            else if (main.settingsNewUi && main.shutdown == null)
-            {
-                // launch the new gui, on this thread, in place of the forms. Until every service is wired
-                // (see Live/), the ones that are not run on JoinFS.UI's fakes.
-                JoinFS.Live.NewUiLauncher.Run(main);
-            }
-#endif
 #if !CONSOLE
             else if (main.shutdown == null)
             {
-                // launch gui
-                Application.EnableVisualStyles();
-#if NET6_0_OR_GREATER
-                // Application.SetHighDpiMode(HighDpiMode.SystemAware);
-#endif
-                Application.SetCompatibleTextRenderingDefault(false);
-                main.OpenForms();
-                Application.Run(main.mainForm);
+                main.HandleFirstRun();
+                // the user interface, on this thread; returns when its window is closed
+                JoinFS.Live.NewUiLauncher.Run(main);
+            }
+            else if (main.startupError != null)
+            {
+                // without this the process just vanishes, and the error is only in the log (#214)
+                MessageBoxW(IntPtr.Zero, Resources.Strings.StartupFailed + Environment.NewLine + Environment.NewLine + main.startupError
+                    + Environment.NewLine + Environment.NewLine + string.Format(Resources.Strings.LogFolder, main.storagePath), "JoinFS", MB_ICONERROR);
             }
 #endif
 

@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using JoinFS.UI.Localization;
@@ -15,6 +16,7 @@ namespace JoinFS.UI.ViewModels;
 public sealed partial class MainViewModel : ObservableObject, IShell
 {
     private readonly AppServices _services;
+    private readonly TimeProvider _time;
 
     // The next Network connect, set by whoever asks for it (Join, hub row, Create mesh).
     private Func<CancellationToken, Task> _networkAction = _ => Task.CompletedTask;
@@ -23,6 +25,7 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     public MainViewModel(AppServices services, TimeProvider? time = null)
     {
         _services = services;
+        _time = time ?? TimeProvider.System;
 
         Hints = new ShortcutHints();
         Profile = new ProfileViewModel(services.Settings);
@@ -38,9 +41,10 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         Network.PropertyChanged += OnConnectionChanged;
 
         Home = new HomeViewModel(this, services.Session, services.Traffic, services.Platform, services.MapTiles);
-        Hubs = new HubsViewModel(services.Hubs, services.Network, this);
+        Hubs = new HubsViewModel(services.Hubs, services.Network, new TabShell(this, TabId.Network));
         Session = new SessionViewModel(services.Session, Hints);
-        Aircraft = new AircraftViewModel(services.Traffic, services.Models, services.Variables, services.Platform, Profile, this, Hints);
+        Aircraft = new AircraftViewModel(services.Traffic, services.Models, services.Variables, services.Platform, Profile,
+            new TabShell(this, TabId.Aircraft), Hints);
         Objects = new ObjectsViewModel(services.Traffic, services.Models, Profile, this);
         ModelMatching = new ModelMatchingViewModel(services.Models, this);
         FlightPlan = new FlightPlanViewModel(services.FlightPlan, services.SimBrief, Profile, this);
@@ -48,7 +52,7 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         Chat = new ChatViewModel(services.Chat);
         Monitor = new MonitorViewModel(services.Monitor, services.Platform);
         Settings = new SettingsViewModel(Profile, AddressBook, services.Preferences, services.Variables, services.Models, services.XPlanePlugin, services.XPlaneScan, services.ModelScan, this, services.Platform, () => Simulator.IsConnected, services.App.IsXPlaneBuild,
-            services.Shortcuts, ApplyShortcuts);
+            services.Shortcuts, ApplyShortcuts, services.Atc);
         ApplyShortcuts(services.Shortcuts.Load());
 
         // the map follows the choice in Settings → User Interface
@@ -57,6 +61,9 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         {
             if (e.PropertyName == nameof(UserInterfaceSettingsViewModel.MapStyle))
                 Home.MapStyle = Settings.UserInterface.MapStyle;
+            else if (e.PropertyName == nameof(UserInterfaceSettingsViewModel.AlwaysOnTop))
+                foreach (TabWindowViewModel window in TabWindows)
+                    window.RaiseAlwaysOnTopChanged();
         };
 
         // The strip's flight-plan button fetches from SimBrief. If a username is still needed the prompt comes first and
@@ -105,8 +112,8 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         if (!Profile.Onboarded)
         {
             IsExpanded = true;
-            ShowOverlay(new OnboardingViewModel(Profile, services.ModelScan, services.XPlaneScan, services.App.IsXPlaneBuild,
-                () => Simulator.IsConnected, services.Platform, () => IsExpanded = false));
+            ShowOverlay(new OnboardingViewModel(Profile, services.ModelScan, services.XPlaneScan, services.Hubs, services.App.IsXPlaneBuild,
+                () => Simulator.IsConnected, services.Platform, OnOnboarded));
         }
     }
 
@@ -129,7 +136,7 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     {
         get
         {
-            string?[] lines = [Simulator.Detail, Network.Detail];
+            string?[] lines = [Simulator.Detail, ScanNotice, _status, Network.Detail];
             string text = string.Join(Environment.NewLine, lines.Where(l => l is not null));
             return text.Length == 0 ? null : text;
         }
@@ -137,17 +144,63 @@ public sealed partial class MainViewModel : ObservableObject, IShell
 
     public bool HasNotice => Notice is not null;
 
-    /// <summary>True when the notice is about something that went wrong, false when it only says an attempt is slow.</summary>
+    /// <summary>True when the notice is about something that went wrong, false when it only says an attempt is slow or work is going on.</summary>
     public bool NoticeIsProblem => Simulator.DetailIsProblem || Network.DetailIsProblem;
+
+    // A scan of the models takes many seconds, and the automatic join waits for it, so the notice tells what is going on.
+    // It goes by itself when the scan ends; the dismiss button hides it until then.
+    private bool _scanning;
+    private bool _scanDismissed;
+
+    // What the app said that needs no answer (a scan found 120 models): shown in the strip, and gone after StatusSeconds.
+    private const int StatusSeconds = 5;
+    private string? _status;
+    private DateTimeOffset _statusUntil;
+
+    private void FollowStatus()
+    {
+        if (_services.Messages.TakeStatus() is { Length: > 0 } status)
+        {
+            _status = status;
+            _statusUntil = _time.GetUtcNow().AddSeconds(StatusSeconds);
+            RaiseNoticeChanged();
+        }
+        else if (_status is not null && _time.GetUtcNow() >= _statusUntil)
+        {
+            _status = null;
+            RaiseNoticeChanged();
+        }
+    }
+
+    private string? ScanNotice => _scanning && !_scanDismissed ? Loc.T("Scanning for models...") : null;
+
+    private void FollowScan()
+    {
+        bool scanning = _services.Models.IsScanning;
+        if (scanning == _scanning)
+            return;
+
+        _scanning = scanning;
+        _scanDismissed = false;
+        RaiseNoticeChanged();
+    }
 
     private void OnConnectionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ConnectionViewModel.Detail))
-        {
-            OnPropertyChanged(nameof(Notice));
-            OnPropertyChanged(nameof(HasNotice));
-            OnPropertyChanged(nameof(NoticeIsProblem));
-        }
+            RaiseNoticeChanged();
+        else if (sender == Network && e.PropertyName is nameof(ConnectionViewModel.IsDisconnected))
+            OnPropertyChanged(nameof(HubPickerTip));
+    }
+
+    /// <summary>Why the hub picker is inactive: the network joined the hub that was picked, so another can only be picked after leaving it.</summary>
+    public string? HubPickerTip => Network.IsDisconnected ? null : Loc.T("To change the hub, disconnect the network first.");
+
+    private void RaiseNoticeChanged()
+    {
+        OnPropertyChanged(nameof(Notice));
+        OnPropertyChanged(nameof(HasNotice));
+        OnPropertyChanged(nameof(NoticeIsProblem));
     }
 
     [RelayCommand]
@@ -155,6 +208,9 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     {
         Simulator.DismissDetail();
         Network.DismissDetail();
+        _scanDismissed = true;
+        _status = null;
+        RaiseNoticeChanged();
     }
 
     public HomeViewModel Home { get; }
@@ -184,8 +240,13 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     [NotifyPropertyChangedFor(nameof(CurrentTab))]
     private TabId _selectedTab = TabId.Home;
 
-    /// <summary>The view model of the active tab. The view picks its screen from the type.</summary>
-    public object CurrentTab => SelectedTab switch
+    /// <summary>
+    /// The view model of the active tab, or what says that the tab is open in a window of its own. The view picks its screen from
+    /// the type.
+    /// </summary>
+    public object CurrentTab => WindowOf(SelectedTab)?.Placeholder ?? TabContent(SelectedTab);
+
+    private object TabContent(TabId tab) => tab switch
     {
         TabId.Home => Home,
         TabId.Network => Hubs,
@@ -220,11 +281,101 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     // The release check runs in the background, so it is asked at each poll until it has an answer. The card is shown once per run.
     private bool _updateAnnounced;
 
+    /// <summary>The one card open, over the main window or over the window of the tab that opened it (<see cref="OverlayTab"/>).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsOverlayOpen))]
+    [NotifyPropertyChangedFor(nameof(IsOverlayOpen), nameof(MainOverlay), nameof(IsMainOverlayOpen))]
     private OverlayViewModel? _overlay;
 
     public bool IsOverlayOpen => Overlay is not null;
+
+    /// <summary>The undocked tab whose window shows <see cref="Overlay"/>, or null when the main window shows it.</summary>
+    public TabId? OverlayTab { get; private set; }
+
+    /// <summary>The card drawn over the main window: <see cref="Overlay"/> unless a tab window shows it.</summary>
+    public OverlayViewModel? MainOverlay => OverlayTab is null ? Overlay : null;
+
+    public bool IsMainOverlayOpen => MainOverlay is not null;
+
+    partial void OnOverlayChanged(OverlayViewModel? value)
+    {
+        if (value is null)
+            OverlayTab = null;
+        foreach (TabWindowViewModel window in TabWindows)
+            window.RaiseOverlayChanged();
+    }
+
+    // ---- Tabs in windows of their own
+
+    /// <summary>The tabs open in windows of their own, in the order they were undocked. The main window opens and closes the windows.</summary>
+    public ObservableCollection<TabWindowViewModel> TabWindows { get; } = [];
+
+    /// <summary>The tabs that can be shown in a window of their own: the lists a pilot may want to keep an eye on beside the simulator.</summary>
+    public static bool CanUndock(TabId tab) => tab is TabId.Network or TabId.Session or TabId.Aircraft or TabId.Monitor;
+
+    public bool IsUndocked(TabId tab) => WindowOf(tab) is not null;
+
+    private TabWindowViewModel? WindowOf(TabId tab) => TabWindows.FirstOrDefault(w => w.Tab == tab);
+
+    /// <summary>Opens <paramref name="tab"/> in a window of its own, or brings that window to the front when it has one already.</summary>
+    [RelayCommand]
+    public void Undock(TabId tab)
+    {
+        if (!CanUndock(tab))
+            return;
+        if (WindowOf(tab) is { } open)
+        {
+            open.ActivateCommand.Execute(null);
+            return;
+        }
+
+        string label = NavItems.Single(n => n.Tab == tab).Label;
+        TabWindows.Add(new TabWindowViewModel(this, tab, label, TabContent(tab)));
+        SaveUndockedTabs();
+        if (SelectedTab == tab)
+            OnPropertyChanged(nameof(CurrentTab));
+        RefreshTab(tab); // the window opens on what is true now
+    }
+
+    /// <summary>Undocks the tabs that were in windows of their own when the app last closed. Call it once, when the main window has opened.</summary>
+    public void RestoreUndockedTabs()
+    {
+        foreach (TabId tab in Profile.UndockedTabs.ToList())
+            Undock(tab);
+    }
+
+    // True once the app is closing: its tab windows close with it, and that must not count as putting them back.
+    private bool _shuttingDown;
+
+    /// <summary>
+    /// The main window is closing, and the tab windows with it. The tabs that are undocked now stay so for the next run, rather than being
+    /// saved as put back by their windows closing.
+    /// </summary>
+    public void OnShutdown() => _shuttingDown = true;
+
+    private void SaveUndockedTabs()
+    {
+        if (!_shuttingDown)
+            Profile.SaveUndockedTabs(TabWindows.Select(w => w.Tab));
+    }
+
+    /// <summary>
+    /// Puts <paramref name="tab"/> back in the main window. With <paramref name="show"/> the main window opens it; otherwise (its window
+    /// was closed) the main window stays as it is. A card the tab had open is closed with its window.
+    /// </summary>
+    public void Dock(TabId tab, bool show)
+    {
+        if (WindowOf(tab) is not { } window)
+            return;
+
+        if (OverlayTab == tab)
+            Overlay?.Close();
+        TabWindows.Remove(window);
+        SaveUndockedTabs();
+        if (SelectedTab == tab)
+            OnPropertyChanged(nameof(CurrentTab));
+        if (show)
+            GoTo(tab);
+    }
 
     private PasswordPromptViewModel? _passwordPrompt;
 
@@ -263,6 +414,73 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     }
     private int _polls;
 
+    // ---- after the first-run card
+
+    // The hub the new user picked, to join once the simulator is connected and the models are scanned, as the automatic join of a
+    // later launch does. Null when none is waiting.
+    private AddressBookEntry? _firstHub;
+    private int _firstHubPolls;
+
+    // About two seconds: a scan that was just asked for has begun by then, so "not scanning" means it is done.
+    private const int FirstHubSettlePolls = 8;
+
+    /// <summary>
+    /// The card is done: the window compacts (in the XPLANE build after the plugin question, when there is one), the SimBrief plan is fetched when there is a username, and the hub picked is remembered as the
+    /// one the strip joins and the next launch joins by itself. The simulator connects and the models scan by themselves (the scan was asked
+    /// for as the card closed), so the hub is joined later, from <see cref="Poll"/>.
+    /// </summary>
+    private void OnOnboarded(HubInfo? hub)
+    {
+        // The XPLANE build asks for its plugin first when it could not install it by itself (at the first run, or for the scan the card
+        // just started), over the full view, which has room for the card; the window compacts once it is answered.
+        if (_services.App.IsXPlaneBuild && _services.XPlanePlugin.TakeInstallRequest())
+        {
+            var offer = new InstallXPlanePluginViewModel(_services.XPlanePlugin, _services.Platform);
+            offer.CloseRequested += (_, _) => IsExpanded = false;
+            ShowOverlay(offer);
+        }
+        else
+        {
+            IsExpanded = false;
+        }
+
+        if (Profile.HasSimbriefUsername)
+            _ = FlightPlanLoad.ConnectAsync();
+
+        if (hub is null)
+            return;
+
+        // In the address book and picked, so it is what the Network button joins and what a later launch joins on its own.
+        _services.Hubs.SetSaved(hub.Id, true);
+        AddressBook.Reload();
+        if (!AddressBook.Select(hub.Name))
+            return;
+
+        // With the simulator not connected yet the app's own join takes the hub when it connects; only a simulator that is already
+        // connected has passed that moment.
+        if (_services.App.IsXPlaneBuild || Simulator.IsConnected)
+        {
+            _firstHub = new AddressBookEntry(hub.Name, hub.Address, RequiresPassword: hub.Status == HubStatus.Password);
+            _firstHubPolls = 0;
+        }
+    }
+
+    private void JoinFirstHubWhenReady()
+    {
+        if (_firstHub is null || ++_firstHubPolls < FirstHubSettlePolls)
+            return;
+        if (!_services.App.IsXPlaneBuild && !Simulator.IsConnected)
+            return;
+        if (_services.Models.IsScanning)
+            return;
+
+        AddressBookEntry hub = _firstHub;
+        _firstHub = null;
+        // the app's own join may have been quicker
+        if (Network.IsDisconnected)
+            _ = JoinAsync(hub);
+    }
+
     // The live lists are re-read once a second (every fourth poll) and only while they are on screen.
     private const int LiveListEvery = 4;
 
@@ -278,11 +496,18 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         Simulator.Sync(_services.Simulator.State);
         Network.Sync(_services.Network.State);
         FlightPlanLoad.Sync(_services.SimBrief.State);
+        // the strip shows the plan's airports from the tab in either view, so the tab follows the live plan even when it
+        // is not on screen - after an aircraft change the strip would otherwise go on showing the previous route
+        if (!(IsExpanded && SelectedTab == TabId.FlightPlan))
+            FlightPlan.Refresh();
+        FollowScan();
+        FollowStatus();
         ShowPasswordRequest();
         ShowAppMessage();
         OfferPluginInstall();
         AnnounceUpdate();
         FollowJoinedHubLabel();
+        JoinFirstHubWhenReady();
         Hubs.SyncJoined();
         FollowChat();
 
@@ -291,7 +516,10 @@ public sealed partial class MainViewModel : ObservableObject, IShell
             Recorder.Refresh();
 
         if (++_polls % LiveListEvery == 0)
+        {
             RefreshVisibleTab();
+            (Overlay as OnboardingViewModel)?.Refresh();
+        }
     }
 
     /// <summary>
@@ -339,13 +567,21 @@ public sealed partial class MainViewModel : ObservableObject, IShell
         HasNewChat = false;
     }
 
-    /// <summary>Reads the live data of the tab that is on screen. Nothing is read for a tab nobody is looking at.</summary>
+    /// <summary>
+    /// Reads the live data of the tabs that are on screen: the one the main window shows and those in windows of their own. Nothing is
+    /// read for a tab nobody is looking at.
+    /// </summary>
     private void RefreshVisibleTab()
     {
-        if (!IsExpanded)
-            return;
+        foreach (TabWindowViewModel window in TabWindows)
+            RefreshTab(window.Tab);
+        if (IsExpanded && !IsUndocked(SelectedTab))
+            RefreshTab(SelectedTab);
+    }
 
-        switch (SelectedTab)
+    private void RefreshTab(TabId tab)
+    {
+        switch (tab)
         {
             case TabId.Home:
                 Home.Refresh();
@@ -375,6 +611,8 @@ public sealed partial class MainViewModel : ObservableObject, IShell
                 // The files are asked of the simulator, so only while the card that lists them is open.
                 if (Settings.Variables.IsOpen)
                     Settings.Variables.Refresh();
+                if (Settings.Atc.IsOpen)
+                    Settings.Atc.Refresh();
                 break;
             case TabId.Objects:
                 Objects.Refresh();
@@ -483,8 +721,8 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     }
 
     /// <summary>
-    /// The XPLANE build asks for the plugin when none (or an outdated one) is found, on a first run, and after a scan of an X-Plane folder
-    /// without it. Like a message, it waits while another card is open.
+    /// The XPLANE build asks for the plugin when it needs one (none or an outdated one is found, a first run, a scan of an X-Plane folder
+    /// without it) and could not install it by itself. Like a message, it waits while another card is open.
     /// </summary>
     private void OfferPluginInstall()
     {
@@ -526,38 +764,52 @@ public sealed partial class MainViewModel : ObservableObject, IShell
     [RelayCommand]
     private void OpenChat() => GoTo(TabId.Chat);
 
+    /// <summary>What a click on the strip's Flight Plan bubble does: open the full view on the Flight Plan tab.</summary>
+    [RelayCommand]
+    private void OpenFlightPlan() => GoTo(TabId.FlightPlan);
+
     [RelayCommand]
     private void OpenAbout() =>
         ShowOverlay(new AboutViewModel(_services.App, _services.Updates.CheckForUpdate(), _services.Platform));
 
-    /// <summary>What the strip's Network button does while disconnected: join the hub picked in the strip.</summary>
+    /// <summary>What the strip's Network button does while disconnected: join what the picker says, a pick or text typed in it.</summary>
     private Task JoinSelectedAsync() =>
-        AddressBook.EffectiveSelection is { } selected ? JoinAsync(selected.Entry) : Task.CompletedTask;
+        AddressBook.JoinTarget is { } target ? JoinAsync(target) : Task.CompletedTask;
 
     // --- IShell ---
 
+    /// <summary>Opens <paramref name="tab"/>. A tab in a window of its own stays there, and that window comes to the front.</summary>
     public void GoTo(TabId tab)
     {
         IsExpanded = true; // first, so the tab that opens sees a window that is showing it
         SelectedTab = tab;
         if (tab == TabId.Chat)
             ChatSeen();
+        WindowOf(tab)?.ActivateCommand.Execute(null);
     }
 
-    public void ShowOverlay(OverlayViewModel overlay)
+    public void ShowOverlay(OverlayViewModel overlay) => ShowOverlay(overlay, from: null);
+
+    /// <summary>Shows <paramref name="overlay"/> over the window that shows tab <paramref name="from"/>: its own window while it is undocked, the main window otherwise.</summary>
+    internal void ShowOverlay(OverlayViewModel overlay, TabId? from)
     {
         overlay.CloseRequested += OnOverlayCloseRequested;
+        // set before the overlay, so the windows know where it goes when they hear of it
+        OverlayTab = from is { } tab && IsUndocked(tab) ? tab : null;
         Overlay = overlay;
     }
 
-    public async Task JoinAsync(AddressBookEntry hub)
+    public Task JoinAsync(AddressBookEntry hub) => JoinAsync(hub, from: null);
+
+    /// <param name="from">The tab that asked: the password prompt goes over the window that shows it.</param>
+    internal async Task JoinAsync(AddressBookEntry hub, TabId? from)
     {
         if (Network.IsConnecting)
             return;
 
         if (hub.RequiresPassword)
         {
-            ShowOverlay(new PasswordPromptViewModel(hub.Name, password => ConnectToAsync(hub, password)));
+            ShowOverlay(new PasswordPromptViewModel(hub.Name, password => ConnectToAsync(hub, password)), from);
             return;
         }
         await ConnectToAsync(hub, password: null);
@@ -565,6 +817,8 @@ public sealed partial class MainViewModel : ObservableObject, IShell
 
     // True from the moment a mesh of our own was asked for until a hub is joined again: the picker's hub is not what is connected then.
     private bool _onOwnMesh;
+
+    public bool OnOwnMesh => Network.IsConnected && _onOwnMesh;
 
     public string? JoinedHubName =>
         Network.IsConnected && !_onOwnMesh ? AddressBook.TransientLabel ?? AddressBook.Selected?.Name : null;
@@ -582,8 +836,8 @@ public sealed partial class MainViewModel : ObservableObject, IShell
             return null;
 
         _onOwnMesh = true;
-        // A mesh of your own is not a hub of the directory: the picker goes back to its pick.
-        ClearJoinedHubLabel();
+        // A mesh of your own is not a hub of the directory: the picker says so, in place of a hub's name, until the network leaves it.
+        ShowJoinedHubLabel(Loc.T("Own mesh"));
 
         string? code = null;
         _networkAction = async ct => code = await _services.Network.CreateMeshAsync(ct);

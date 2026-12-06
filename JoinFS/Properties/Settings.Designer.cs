@@ -110,18 +110,6 @@ namespace JoinFS.Properties {
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("")]
-        public string AtcAirport {
-            get {
-                return ((string)(this["AtcAirport"]));
-            }
-            set {
-                this["AtcAirport"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("")]
         public string HubAddress {
             get {
                 return ((string)(this["HubAddress"]));
@@ -517,6 +505,18 @@ namespace JoinFS.Properties {
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("-2147483648, -2147483648")]
+        public global::System.Drawing.Point MainWindowAnchor {
+            get {
+                return ((global::System.Drawing.Point)(this["MainWindowAnchor"]));
+            }
+            set {
+                this["MainWindowAnchor"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("0, 0")]
         public global::System.Drawing.Point HubsFormLocation {
             get {
@@ -656,42 +656,6 @@ namespace JoinFS.Properties {
             }
             set {
                 this["SortAtcColumn"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("False")]
-        public bool Euroscope {
-            get {
-                return ((bool)(this["Euroscope"]));
-            }
-            set {
-                this["Euroscope"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("22800")]
-        public int AtcFrequency {
-            get {
-                return ((int)(this["AtcFrequency"]));
-            }
-            set {
-                this["AtcFrequency"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("2")]
-        public int AtcLevel {
-            get {
-                return ((int)(this["AtcLevel"]));
-            }
-            set {
-                this["AtcLevel"] = value;
             }
         }
         
@@ -1082,18 +1046,6 @@ namespace JoinFS.Properties {
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("False")]
-        public bool Atc {
-            get {
-                return ((bool)(this["Atc"]));
-            }
-            set {
-                this["Atc"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("False")]
         public bool Hub {
             get {
                 return ((bool)(this["Hub"]));
@@ -1124,6 +1076,30 @@ namespace JoinFS.Properties {
             }
             set {
                 this["WhazzupGlobal"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool AtcFsd {
+            get {
+                return ((bool)(this["AtcFsd"]));
+            }
+            set {
+                this["AtcFsd"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("6809")]
+        public ushort AtcFsdPort {
+            get {
+                return ((ushort)(this["AtcFsdPort"]));
+            }
+            set {
+                this["AtcFsdPort"] = value;
             }
         }
         
@@ -1705,6 +1681,30 @@ namespace JoinFS.Properties {
 
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("True")]
+        public bool Ipv6 {
+            get {
+                return ((bool)(this["Ipv6"]));
+            }
+            set {
+                this["Ipv6"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool Jfp2Only {
+            get {
+                return ((bool)(this["Jfp2Only"]));
+            }
+            set {
+                this["Jfp2Only"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("")]
         public string UnlinkedCslSources {
             get {
@@ -1712,6 +1712,30 @@ namespace JoinFS.Properties {
             }
             set {
                 this["UnlinkedCslSources"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string TabWindowPlaces {
+            get {
+                return ((string)(this["TabWindowPlaces"]));
+            }
+            set {
+                this["TabWindowPlaces"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string UndockedTabs {
+            get {
+                return ((string)(this["UndockedTabs"]));
+            }
+            set {
+                this["UndockedTabs"] = value;
             }
         }
     }

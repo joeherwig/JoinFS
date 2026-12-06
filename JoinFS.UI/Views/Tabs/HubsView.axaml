@@ -6,12 +6,13 @@
              x:DataType="tvm:HubsViewModel">
   <ScrollViewer Margin="0,0,-24,0" Padding="0,0,24,0">
     <StackPanel>
-      <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+      <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,14">
         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <TextBlock Text="{l:T 'Public Hubs'}" Classes="h2" />
           <TextBlock Text="{Binding HubCount, StringFormat='({0})'}" Classes="count" />
         </StackPanel>
         <CheckBox Grid.Column="1" IsChecked="{Binding ShowOfflineHubs}" Content="{l:T 'Show Offline Hubs'}" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+        <c:UndockButton Grid.Column="2" Tab="Network" Margin="12,0,0,0" VerticalAlignment="Center" />
       </Grid>
 
       <Border Classes="card">
@@ -31,8 +32,7 @@
               <DataTemplate x:DataType="tvm:HubRowViewModel">
                 <Border Classes="row">
                   <StackPanel>
-                    <Button Classes="rowButton" Classes.ignored="{Binding IsIgnored}" Command="{Binding ToggleExpandedCommand}"
-                            AutomationProperties.Name="{Binding AutomationName}"
+                    <Button Classes="rowButton" Classes.ignored="{Binding IsIgnored}" Command="{Binding ToggleExpandedCommand}"                            AutomationProperties.Name="{Binding AutomationName}"
                             AutomationProperties.HelpText="{l:T 'Shows or hides the actions of this row'}">
                       <Grid ColumnDefinitions="16,*,90,60,70,90" ColumnSpacing="10" Margin="10,7">
                         <c:Icon Classes="chevron" Classes.open="{Binding IsExpanded}" Source="{DynamicResource IconChevron}" HorizontalAlignment="Left" VerticalAlignment="Center" />
@@ -80,7 +80,7 @@
                   BorderThickness="1" CornerRadius="8" Padding="16,8">
             <TextBlock Text="{Binding MeshCode}" Classes="mono" FontSize="16" FontWeight="SemiBold" LetterSpacing="1" />
           </Border>
-          <Button Classes="primary" Command="{Binding CreateMeshCommand}" Content="{l:T 'Create'}" VerticalAlignment="Center" />
+          <Button Classes="primary" Classes.positive="{Binding OnOwnMesh}" Command="{Binding CreateMeshCommand}" Content="{Binding CreateLabel}" VerticalAlignment="Center" />
         </StackPanel>
       </Border>
     </StackPanel>

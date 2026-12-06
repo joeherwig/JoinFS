@@ -37,7 +37,15 @@ public static class FakeServices
         ModelScan: new FakeModelScanSource(),
         MapTiles: new MapTileProvider(_ => new NoMapTiles()),
         Messages: new NoMessages(),
-        Shortcuts: new FakeShortcutSource());
+        Shortcuts: new FakeShortcutSource(),
+        Atc: new FakeAtcStatusSource());
+}
+
+/// <summary>An ATC client that is never connected; the status is whatever a test sets.</summary>
+public sealed class FakeAtcStatusSource : IAtcStatusSource
+{
+    public AtcClientStatus Status { get; set; } = AtcClientStatus.Off;
+    public AtcClientStatus Read() => Status;
 }
 
 public sealed class FakeSimulatorLink(TimeSpan latency) : ISimulatorLink
@@ -172,7 +180,10 @@ public sealed class FakeTrafficSource : ITrafficSource
 
     public void SetRecording(string aircraftId, bool recording) => _recording[aircraftId] = recording;
     public void SetIgnored(string aircraftId, bool ignored) => _ignored[aircraftId] = ignored;
-    public void Follow(string aircraftId) { }
+    /// <summary>The aircraft last followed, so a test can see it.</summary>
+    public string? Followed { get; private set; }
+
+    public void Follow(string aircraftId) => Followed = aircraftId;
     public void EnterCockpit(string aircraftId) => InCockpit = !InCockpit;
     public void TrackHeading(string aircraftId) => _tracked = aircraftId;
     public void TrackBearing(string aircraftId) => _tracked = aircraftId;
@@ -384,6 +395,16 @@ public sealed class NoMapTiles : IMapTileSource
 public sealed class NoMessages : IMessageSource
 {
     public string? TakeMessage() => null;
+
+    /// <summary>The status the next poll will find, for a test to set.</summary>
+    public string? Status { get; set; }
+
+    public string? TakeStatus()
+    {
+        string? status = Status;
+        Status = null;
+        return status;
+    }
 }
 
 public sealed class FakeSimBriefClient(TimeSpan latency) : ISimBriefClient
@@ -460,7 +481,13 @@ public sealed class FakeRecorderSource : IRecorderSource
     public bool Empty => _aircraft.Count == 0 && _end == 0;
 
     public RecorderStatus GetStatus() => new(_recording, _playing, _paused, Empty, _playing || _recording ? _time : 0, _end);
-    public IReadOnlyList<RecordedAircraft> GetLoadedRecording() => [.. _aircraft];
+
+    /// <summary>
+    /// The aircraft of the recording. The fake traffic list does not list played aircraft, so while a take plays each one that is not
+    /// skipped stands for one of the sample aircraft, in order: that is what its Follow and Enter links act on.
+    /// </summary>
+    public IReadOnlyList<RecordedAircraft> GetLoadedRecording() =>
+        [.. _aircraft.Select((a, i) => _playing && !a.Skipped && i < SampleData.Aircraft.Count ? a with { TrafficId = SampleData.Aircraft[i].Id } : a)];
     public string LoadedRecordingName { get; private set; }
     public bool Loop { get; set; }
     public string RecordingFolder => @"C:\Recordings";
@@ -529,7 +556,7 @@ public sealed class FakeRecorderSource : IRecorderSource
         Calls.Add("autosave");
         if (AutoSaveFails)
             throw new InvalidOperationException("disk full");
-        return "2026-10-10_120000_Me.jfs";
+        return "2026-10-10_120000_Me.jfs2";
     }
 
     /// <summary>Makes <see cref="AutoSave"/> fail, to test what is done then.</summary>
@@ -567,7 +594,7 @@ public sealed class FakeRecorderSource : IRecorderSource
         _aircraft = [.. _aircraft.Select(a => a.Id == aircraftId ? a with { Skipped = true } : a)];
     }
 
-    public Task OpenAsync(string path, bool append)
+    public Task<string> OpenAsync(string path, bool append)
     {
         Calls.Add((append ? "add " : "open ") + path);
         if (path.Contains("bad", StringComparison.OrdinalIgnoreCase))
@@ -583,8 +610,37 @@ public sealed class FakeRecorderSource : IRecorderSource
         _playing = true;
         _paused = false;
         _time = 0;
-        return Task.CompletedTask;
+        return Task.FromResult(path.Contains("damaged", StringComparison.OrdinalIgnoreCase) ? "Damaged recording: A chunk could not be read. (at byte 180561)." : "");
     }
+
+    /// <summary>What <see cref="FindUnsavedRecordings"/> finds; a test puts recordings here.</summary>
+    public List<UnsavedRecording> Unsaved { get; } = [];
+
+    public IReadOnlyList<UnsavedRecording> FindUnsavedRecordings() => [.. Unsaved];
+
+    public Task<string> RecoverAsync(string path)
+    {
+        Calls.Add("recover " + path);
+        if (path.Contains("bad", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("This recording holds nothing that can be played.");
+        Unsaved.RemoveAll(u => u.Path == path);
+        _aircraft = [.. SampleData.LoadedRecordList.Select((a, i) => a with { Id = "r" + i })];
+        _end = 92;
+        LoadedRecordingName = "";
+        _recording = false;
+        _playing = true;
+        _paused = false;
+        _time = 0;
+        return Task.FromResult("");
+    }
+
+    public void DeleteUnsaved(string path)
+    {
+        Calls.Add("delete " + path);
+        Unsaved.RemoveAll(u => u.Path == path);
+    }
+
+    public void DiscardUnsaved() => Calls.Add("discard");
 
     public Task SaveAsync(string path)
     {
@@ -620,7 +676,7 @@ public sealed class FakeUpdateChecker : IUpdateChecker
 
 public sealed class FakeXPlaneScanSource : IXPlaneScanSource
 {
-    public string SimFolder { get; private set; } = @"C:\X-Plane 12";
+    public string SimFolder { get; set; } = @"C:\X-Plane 12";
 
     /// <summary>The folders that were remembered without a scan, so a test can see them.</summary>
     public List<string> SavedFolders { get; } = [];
@@ -675,7 +731,7 @@ public static class FakeXPlaneInstalls
 public sealed class FakeModelScanSource : IModelScanSource
 {
     public string SimulatorName => "Microsoft Flight Simulator 2020";
-    public string SimFolder { get; private set; } = @"C:\Flight Simulator Packages";
+    public string SimFolder { get; set; } = @"C:\Flight Simulator Packages";
 
     /// <summary>The folders that were remembered without a scan, so a test can see them.</summary>
     public List<string> SavedFolders { get; } = [];

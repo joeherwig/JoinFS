@@ -21,7 +21,7 @@ namespace JoinFS
     /// </list>
     /// This class itself runs the session commands (join, login, create, leave), routes each
     /// incoming message to the part that owns it, and runs the parts each tick in a fixed order.
-    /// It knows nothing about wire protocols. See docs/reference/joinfs-architecture.md §7.
+    /// It knows nothing about wire protocols. See docs/architecture.md §7.
     /// </summary>
     public class Network : IMessageHandler, INetworkEventHandler, ISessionState
     {
@@ -45,32 +45,61 @@ namespace JoinFS
         public readonly UserDirectory Users;
         public readonly HubHost HubHost;
         public readonly SessionComms Comms;
+        /// <summary>The controller stations of the session (ATC clients on the mesh, docs/ATC/atc-fsd-plan.md).</summary>
+        public readonly AtcSession Atc;
         readonly SimIngest simIngest;
 
         readonly MainSessionHost host;
+        readonly NodeKeyStore nodeKeys;
+
+        /// <summary>The addresses that took no conversation over JFP2, across runs.</summary>
+        readonly LegacyOnlyStore legacyOnly;
+
+        /// <summary>Join over legacy alone (the <c>-legacyjoin</c> test switch); by default a join asks over JFP2 first.</summary>
+        readonly bool joinOverLegacy;
 
         public Network(Main main)
         {
+            joinOverLegacy = main.settingsLegacyJoin;
             host = new MainSessionHost(main);
+            nodeKeys = new NodeKeyStore(main.storagePath, host);
+            legacyOnly = new LegacyOnlyStore(main.storagePath, host);
             host.Event("Unique address is " + UserDirectory.UuidToString(main.uuid));
 
-            service = new NetworkService(credentialStoreFactory: folder => new CredentialStore(main.documentsPath, main.MonitorEvent));
-            // the protocols this build speaks (legacy is built in; newer ones win per peer and
+            service = new NetworkService(credentialStoreFactory: folder => new CredentialStore(main.documentsPath, main.MonitorEvent), legacy: !main.settingsJfp2Only)
+            {
+                Ipv6Enabled = main.settingsIpv6,
+                Ipv4Enabled = main.settingsIpv4,
+            };
+            if (main.settingsJfp2Only)
+            {
+                host.Event("NETWORK: JFP2-only: no legacy datagram is read or sent, so pilots on builds before the stand-alone JFP2 cannot join this node");
+            }
+            // the protocols this build speaks (legacy is built in unless this node is JFP2-only; newer ones win per peer and
             // message kind where both sides negotiated them). JFP2 tells each neighbor which build
             // this is, e.g. "26.6.0 JoinFS-FS2024".
             service.AddPlugin(new Jfp2Plugin((ushort)System.Diagnostics.Stopwatch.GetTimestamp(), Main.Version + " " + Main.Name));
 
             Bootstrap = new NetBootstrap(service, host, main.settingsLocalAddress, Settings.Default.MyIp, host.Now);
-            Peers = new PeerTable(service, this, host, host, host, main.log, host, host, host);
+            Peers = new PeerTable(service, this, host, host, host, main.log, host, host);
             simIngest = new SimIngest(host, this, host, main.log, Peers, service, host);
             SimSender = new SimSender(service, this, host);
             Hubs = new HubDirectory(service, this, host, main.log, Bootstrap, host, host, host);
             Users = new UserDirectory(service, this, host, Hubs, Bootstrap, host, host, host);
             HubHost = new HubHost(service, this, host, host, Peers, Hubs, Users, host, host);
             Comms = new SessionComms(service, () => main.notes, host, host);
+            Atc = new AtcSession(service, this, host, host);
+
+            // what the last run learned about the addresses that took no conversation over JFP2 (the network thread starts below, and runs these first)
+            foreach (var (endPoint, seconds) in legacyOnly.Load())
+            {
+                service.Post(core => core.Mesh.RestoreLegacyOnly(endPoint, seconds));
+            }
 
             // what one part learns that another acts on
             Peers.HubAnnounced += Hubs.SubmitHub;
+            Atc.StationChanged += Peers.OnAtcStation;
+            Atc.StationGone += Peers.OnAtcStationGone;
             Hubs.GlobalHubFound += endPoint => Join(endPoint, 0);
 
 #if !NO_HUBS
@@ -83,7 +112,6 @@ namespace JoinFS
                 false
 #endif
             );
-            host.HubsChanged(5);
 
             service.Start();
         }
@@ -93,13 +121,13 @@ namespace JoinFS
         /// <summary>Latest picture of the network thread's state (lock-free, at most ~100 ms old).</summary>
         public NetworkSnapshot Snapshot => service.Snapshot;
 
-        /// <summary>This node's id (invalid until the public address is known).</summary>
-        public NodeId LocalId => Bootstrap.LocalId;
+        /// <summary>This node's id (invalid until the public address is known); a node with no IPv4 address is known by its key name, which the network thread decides.</summary>
+        public NodeId LocalId => Snapshot.NoIPv4 ? Snapshot.LocalId : Bootstrap.LocalId;
 
         /// <summary>In a session.</summary>
         public bool Connected => Snapshot.Connected;
 
-        /// <summary>This node's public address is known, so it can join or create a session.</summary>
+        /// <summary>This node's public address (or, with no IPv4 address, its key) is known, so it can join or create a session.</summary>
         public bool Ready => LocalId.Valid();
 
         // ------------------------------------------------------------------ transport
@@ -114,6 +142,7 @@ namespace JoinFS
             }
             // moving to a new port: the network thread already left any session on the old one
             Bootstrap.SetPort((ushort)service.Port);
+            Bootstrap.SetKey(nodeKeys.Claim(service.Port));
             return true;
         }
 
@@ -123,6 +152,7 @@ namespace JoinFS
             Leave();
             service.Close();
             service.Stop();
+            nodeKeys.Dispose();
         }
 
         /// <summary>Ask for (or stop asking for) reduced traffic.</summary>
@@ -169,9 +199,10 @@ namespace JoinFS
             Bootstrap.DoWork(host.Now, host.Hub);
             foreach (IPEndPoint seed in Bootstrap.TakeSeedHubs())
             {
-                Hubs.SubmitHub(seed);
+                Hubs.SubmitSeed(seed, Bootstrap.DialList(seed));
             }
             Peers.DoWork();
+            Atc.DoWork();
             Users.DoAddressBook();
 #if !NO_HUBS
             Users.DoOnlineUsers();
@@ -286,7 +317,6 @@ namespace JoinFS
             host.Event("Gave up reconnecting to '" + AddressCodec.EncodeIP(joinEndPoint.ToString())
                 + "' after " + (int)(RECONNECT_MAX_S / 60) + " minutes");
             host.ShowMessage(string.Format(Resources.Strings.ReconnectGaveUp, (int)(RECONNECT_MAX_S / 60)));
-            host.SessionChanged(1);
         }
 
         volatile IPEndPoint scheduleJoin = null;
@@ -302,6 +332,14 @@ namespace JoinFS
         /// <summary>A join to a user (by uuid) is pending until the user's node is found.</summary>
         public bool scheduleJoinUser = false;
         uint scheduleJoinUuid = 0;
+
+        /// <summary>
+        /// A lookup over JFP2 is not guaranteed, as the legacy one was: while the user's node is not found the question is asked again, a few times.
+        /// </summary>
+        const double JOIN_USER_RETRY_S = 3.0;
+        const int JOIN_USER_RETRIES = 5;
+        double nextJoinUserRequest = 0;
+        int joinUserRetries = 0;
 
         public string ScheduleLoginEmail => scheduleLoginEmail;
         public uint ScheduleLoginHash => scheduleLoginHash;
@@ -338,6 +376,8 @@ namespace JoinFS
         {
             scheduleJoinUser = true;
             scheduleJoinUuid = uuid;
+            nextJoinUserRequest = host.Now + JOIN_USER_RETRY_S;
+            joinUserRetries = 0;
             Users.RequestNuid(uuid);
         }
 
@@ -367,6 +407,12 @@ namespace JoinFS
             {
                 Join(userEndPoint, 0);
                 scheduleJoinUser = false;
+            }
+            else if (scheduleJoinUser && joinUserRetries < JOIN_USER_RETRIES && host.Now >= nextJoinUserRequest)
+            {
+                joinUserRetries++;
+                nextJoinUserRequest = host.Now + JOIN_USER_RETRY_S;
+                Users.RequestNuid(scheduleJoinUuid);
             }
 
             if (scheduleCreate)
@@ -423,7 +469,6 @@ namespace JoinFS
                 host.Event("Joining '" + AddressCodec.EncodeIP(endPoint.ToString()) + "'");
 #endif
                 service.Post(start);
-                host.SessionChanged(5);
             }
             catch (Exception ex)
             {
@@ -435,7 +480,19 @@ namespace JoinFS
         {
             sessionOrigin = SessionOrigin.Join;
             lastPasswordHash = passwordHash;
-            StartSession(endPoint, core => core.Mesh.Join(endPoint, passwordHash));
+            // a host name with an IPv4 and an IPv6 address is dialled at both (IPv6 first)
+            IReadOnlyList<IPEndPoint> dial = Bootstrap.DialList(endPoint);
+            StartSession(endPoint, core =>
+            {
+                if (joinOverLegacy)
+                {
+                    core.Mesh.Join(endPoint, passwordHash);
+                }
+                else
+                {
+                    core.Mesh.JoinJfp2First(dial, passwordHash);
+                }
+            });
         }
 
         void Login(IPEndPoint endPoint, string email, uint hash, bool verify)
@@ -449,7 +506,7 @@ namespace JoinFS
 
         /// <summary>
         /// Leave the session. Always posted - MeshManager.Leave() is a cheap no-op with nothing to
-        /// leave (docs/network-plugin-architecture.md §2.11 item 2), so there's no need for a local
+        /// leave (docs/network/network-plugin-architecture.md §2.11 item 2), so there's no need for a local
         /// "are we in a session" flag that could disagree with the network thread's own answer while
         /// the snapshot catches up. The event/refresh are still gated on the snapshot, since skipping
         /// them once in the rare race right after a Join is harmless; skipping the actual Leave
@@ -462,7 +519,6 @@ namespace JoinFS
             if (Snapshot.State != SessionState.Unconnected)
             {
                 host.Event("Left the session");
-                host.SessionChanged(1);
             }
             ResetSession();
         }
@@ -488,7 +544,6 @@ namespace JoinFS
                 string folder = host.DocumentsPath;
                 service.Post(core => core.Mesh.Create(globalSession, passwordHash, loginRequired: false, folder));
                 host.Event(globalSession ? "Joined global session" : "Created session");
-                host.SessionChanged(5);
             }
             catch (Exception ex)
             {
@@ -504,21 +559,32 @@ namespace JoinFS
             {
                 case NetworkEventKind.SessionJoined:
                     Peers.OnSessionJoined();
+                    // a node joined over JFP2 is not told by PeerInfo that the node it joined is a hub (stage 10): ask it
+                    if (joinEndPoint.Port != 0)
+                    {
+                        Hubs.SubmitSeed(joinEndPoint, Bootstrap.DialList(joinEndPoint));
+                    }
                     break;
                 case NetworkEventKind.PeerJoined:
                     Peers.OnPeerJoined(e.Node, e.EndPoint);
+                    Atc.OnPeerJoined(e.Node);
                     break;
                 case NetworkEventKind.PeerEstablished:
                     Peers.OnPeerEstablished(e.Node);
                     Comms.OnPeerEstablished(e.Node);
+                    Atc.OnPeerEstablished(e.Node);
                     break;
                 case NetworkEventKind.PeerLeft:
                     Peers.OnPeerLeft(e.Node);
                     simIngest.OnPeerLeft(e.Node);
+                    Atc.OnPeerLeft(e.Node);
                     Bootstrap.OnPeerLeft(e.Node);
                     break;
                 case NetworkEventKind.EndPointObserved:
                     Bootstrap.OnEndPointObserved(e.Node, e.EndPoint);
+                    break;
+                case NetworkEventKind.LegacyOnly:
+                    legacyOnly.Remember(e.EndPoint, e.Seconds);
                     break;
                 case NetworkEventKind.Log:
                     if (e.Level == NetLogLevel.Event) host.Event(e.Text);
@@ -563,5 +629,8 @@ namespace JoinFS
 
         public void Handle(in MessageMeta meta, in CommsRequest message) => Comms.Handle(meta, message);
         public void Handle(in MessageMeta meta, in NotesBundle message) => Comms.Handle(meta, message);
+
+        public void Handle(in MessageMeta meta, in AtcStation message) => Atc.Handle(meta, message);
+        public void Handle(in MessageMeta meta, in AtcRelay message) => Atc.Handle(meta, message);
     }
 }

@@ -200,6 +200,9 @@ public interface IModelCatalog
     /// <summary>How the models stand, in a line for the Model Matching tab: how many are known, or that a scan is running.</summary>
     string ScanStatus { get; }
 
+    /// <summary>A scan of the simulator's models is running (the one on connection included). The shell says so in its notice.</summary>
+    bool IsScanning => false;
+
     /// <summary>The file that lists the models the simulator has, or null when it has not been written yet.</summary>
     string? KnownModelsFile();
 
@@ -242,6 +245,12 @@ public interface IFlightPlanStore
 {
     FlightPlanData Load();
     void Save(FlightPlanData plan);
+
+    /// <summary>
+    /// Counts the times the simulator reset the plan for another aircraft type (a new flight). A change means edits not yet
+    /// saved belong to the previous aircraft. Zero for a store whose plan the simulator never resets.
+    /// </summary>
+    int Resets => 0;
 }
 
 /// <summary>
@@ -255,6 +264,17 @@ public interface ISimBriefClient : IConnectionLink
     /// strip's button does; without, it is only returned, to be shown and committed with Save. Null when SimBrief has no plan for the user.
     /// </summary>
     Task<FlightPlanData?> FetchAsync(string username, bool commit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// As <see cref="FetchAsync(string, bool, CancellationToken)"/>, but a committed plan made for another aircraft type than the
+    /// simulator reports is only made the user's when <paramref name="confirmOtherType"/> says yes; otherwise nothing changes and
+    /// null is returned.
+    /// </summary>
+    Task<FlightPlanData?> FetchAsync(string username, bool commit, Func<FlightPlanData, Task<bool>> confirmOtherType, CancellationToken cancellationToken) =>
+        FetchAsync(username, commit, cancellationToken);
+
+    /// <summary>The ICAO type the simulator reports for the user's aircraft, empty while it reports none.</summary>
+    string SimAircraftType => "";
 
     /// <summary>Forgets the last fetch: the strip's button goes back to "not loaded". The plan itself stays.</summary>
     void Reset();
@@ -286,6 +306,9 @@ public interface IChatSource
 
     void MarkRead();
 }
+
+/// <summary>A recording that was never saved, as found on disk.</summary>
+public sealed record UnsavedRecording(string Path, DateTime Written, long Bytes);
 
 /// <summary>
 /// The recorder: a take of the aircraft that were ticked to record, which can be played back, laid over, trimmed, saved and loaded.
@@ -339,9 +362,28 @@ public interface IRecorderSource
 
     /// <summary>
     /// Loads a recording file, or with <paramref name="append"/> adds it after the end of the one in the recorder, and plays it.
-    /// Throws with what to tell the user when the file cannot be used.
+    /// Throws with what to tell the user when the file cannot be used. Returns what to warn the user about when the file was
+    /// opened but part of it was lost or is not played (a damaged file), and an empty string otherwise.
     /// </summary>
-    Task OpenAsync(string path, bool append);
+    Task<string> OpenAsync(string path, bool append);
+
+    /// <summary>
+    /// Recordings that were never saved and are still on disk, newest first: JoinFS closed or crashed while one was recording, or
+    /// its window was closed without saving. Empty when there are none.
+    /// </summary>
+    IReadOnlyList<UnsavedRecording> FindUnsavedRecordings();
+
+    /// <summary>
+    /// Loads an unsaved recording found by <see cref="FindUnsavedRecordings"/> in place of the one in the recorder, and plays it. Saving it
+    /// afterwards removes the leftover file. Throws with what to tell the user when it cannot be used.
+    /// </summary>
+    Task<string> RecoverAsync(string path);
+
+    /// <summary>Deletes an unsaved recording the user does not want.</summary>
+    void DeleteUnsaved(string path);
+
+    /// <summary>The user gave the recording in the recorder up without saving it: what is kept on disk for it goes.</summary>
+    void DiscardUnsaved();
 
     Task SaveAsync(string path);
 }
@@ -461,7 +503,10 @@ public interface IXPlanePluginInstaller : IXPlaneInstalls
     /// <summary>The folder to start from: the X-Plane folder in use, else the best guess, or empty.</summary>
     string SavedFolder { get; }
 
-    /// <summary>True once when the app wants the install card shown: no plugin or an outdated one was found, or this is the first run.</summary>
+    /// <summary>
+    /// True once when the app wants the install card shown: the plugin is needed (no plugin or an outdated one was found, or this is the
+    /// first run) and the app could not install it by itself, because it knows no X-Plane folder or the install failed.
+    /// </summary>
     bool TakeInstallRequest();
 
     /// <summary>Installs the plugin and scans the folder. Fails with a message when the folder is no X-Plane folder.</summary>
@@ -494,6 +539,27 @@ public sealed class UserSettings
     public string Nickname { get; set; } = "";
     public string? SimbriefUsername { get; set; }
 
+    /// <summary>Where the user left the window: its bottom-left corner in screen pixels, or null before it was ever moved.</summary>
+    public int? WindowLeft { get; set; }
+    public int? WindowBottom { get; set; }
+
+    /// <summary>Where the user left the window of each tab that was undocked. A tab never undocked has none.</summary>
+    public Dictionary<TabId, WindowPlace> TabWindowPlaces { get; set; } = [];
+
+    /// <summary>The tabs that were in windows of their own when the app closed, in the order they were undocked. They open so again.</summary>
+    public List<TabId> UndockedTabs { get; set; } = [];
+
+    /// <summary><see cref="UndockedTabs"/> as one line of text, for a store that keeps strings: <c>Session,Monitor</c>.</summary>
+    public static string FormatTabs(IEnumerable<TabId> tabs) => string.Join(",", tabs);
+
+    /// <summary>What <see cref="FormatTabs"/> wrote. A name that is not a tab (any more) is left out, and so is a second mention.</summary>
+    public static List<TabId> ParseTabs(string? text) =>
+        (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(name => Enum.TryParse(name, out TabId tab) && Enum.IsDefined(tab) && !int.TryParse(name, out _) ? tab : (TabId?)null)
+            .OfType<TabId>()
+            .Distinct()
+            .ToList();
+
     // The broadcast options shared by Settings → Simulator and the Objects tab.
     public bool BroadcastTacpack { get; set; }
     public bool BroadcastEverything { get; set; }
@@ -503,6 +569,40 @@ public sealed class UserSettings
     public bool GenerateCsl { get; set; }
     public bool SkipCsl { get; set; }
     public bool GenerateLiveries { get; set; }
+}
+
+/// <summary>Where a window is and how big: its top-left corner in screen pixels, its size in the window's own units.</summary>
+public sealed record WindowPlace(int X, int Y, int Width, int Height)
+{
+    /// <summary>
+    /// The places of the tab windows as one line of text, for a store that keeps strings: <c>Session=100,80,960,600;Monitor=…</c>.
+    /// </summary>
+    public static string Format(IReadOnlyDictionary<TabId, WindowPlace> places) =>
+        string.Join(";", places.OrderBy(p => p.Key).Select(p =>
+            FormattableString.Invariant($"{p.Key}={p.Value.X},{p.Value.Y},{p.Value.Width},{p.Value.Height}")));
+
+    /// <summary>What <see cref="Format"/> wrote. A part that is not understood (an old tab, a broken number) is left out.</summary>
+    public static Dictionary<TabId, WindowPlace> Parse(string? text)
+    {
+        Dictionary<TabId, WindowPlace> places = [];
+        foreach (string part in (text ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string[] nameAndPlace = part.Split('=');
+            if (nameAndPlace.Length != 2 || !Enum.TryParse(nameAndPlace[0], out TabId tab) || !Enum.IsDefined(tab))
+                continue;
+
+            int[] n = new int[4];
+            string[] numbers = nameAndPlace[1].Split(',');
+            if (numbers.Length != 4 || !numbers.Select((s, i) =>
+                    int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out n[i])).All(ok => ok))
+                continue;
+            if (n[2] <= 0 || n[3] <= 0)
+                continue;
+
+            places[tab] = new WindowPlace(n[0], n[1], n[2], n[3]);
+        }
+        return places;
+    }
 }
 
 public interface ISettingsStore
@@ -560,7 +660,44 @@ public sealed class Preferences
     public string XPlaneAddress { get; set; } = "";
     public bool Tcas { get; set; }
 
+    // ATC: the connection of an ATC client (EuroScope) on this PC. Off on a fresh install.
+    public bool AtcFsd { get; set; }
+    public int AtcFsdPort { get; set; } = AtcClientStatus.DefaultPort;
+
     public Preferences Clone() => (Preferences)MemberwiseClone();
+}
+
+/// <summary>What the connection of the ATC client is doing.</summary>
+public enum AtcClientState
+{
+    /// <summary>Nothing listens: the switch is off.</summary>
+    Off,
+
+    /// <summary>JoinFS waits for the ATC client (or a client is connected and has not logged in).</summary>
+    Listening,
+
+    /// <summary>The ATC client is logged in as a station.</summary>
+    Connected,
+
+    /// <summary>The switch is on but the port could not be opened.</summary>
+    Failed,
+}
+
+/// <param name="Port">The port in use (Listening, Connected) or asked for (Failed); 0 when off.</param>
+/// <param name="Callsign">The station the client logged in as, for Connected.</param>
+/// <param name="Frequency">Its frequency as written, "118.700", or empty while the client has not said it yet.</param>
+public sealed record AtcClientStatus(AtcClientState State, int Port = 0, string Callsign = "", string Frequency = "")
+{
+    /// <summary>The port an ATC client connects to unless told otherwise.</summary>
+    public const int DefaultPort = 6809;
+
+    public static AtcClientStatus Off { get; } = new(AtcClientState.Off);
+}
+
+/// <summary>Whether an ATC client is connected. The switch and the port are <see cref="Preferences"/>; this is only what is true now.</summary>
+public interface IAtcStatusSource
+{
+    AtcClientStatus Read();
 }
 
 /// <summary>
@@ -677,6 +814,12 @@ public interface IMessageSource
 {
     /// <summary>The message waiting to be shown, or null. Asking takes it: it is returned once.</summary>
     string? TakeMessage();
+
+    /// <summary>
+    /// A short line for the status strip, or null: what happened that needs no answer (a scan found 120 models). Asking takes it. The strip
+    /// shows it for a few seconds.
+    /// </summary>
+    string? TakeStatus() => null;
 }
 
 /// <summary>Everything the view models need from the outside. Built once at startup.</summary>
@@ -704,4 +847,5 @@ public sealed record AppServices(
     IModelScanSource ModelScan,
     IMapTileProvider MapTiles,
     IMessageSource Messages,
-    IShortcutSource Shortcuts);
+    IShortcutSource Shortcuts,
+    IAtcStatusSource Atc);

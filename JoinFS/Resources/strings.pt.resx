@@ -123,12 +123,6 @@
   <data name="AskSimConnect" xml:space="preserve">
     <value>O SimConnect é necessário para o Microsoft Flight Simulator, Prepar3D e FSX. Você deseja fazer o download?</value>
   </data>
-  <data name="AtcModeEnabled" xml:space="preserve">
-    <value>O modo ATC está ativado. Isso permite que a aeronave seja visível no radar, mas tem um efeito adverso no movimento suave da aeronave.</value>
-  </data>
-  <data name="AtcWarning" xml:space="preserve">
-    <value>Com o modo ATC habilitado, a aeronave da rede ficará visível no radar padrão. No entanto, algumas aeronaves podem agir de maneira estranha enquanto o modo ATC está habilitado.</value>
-  </data>
   <data name="BecomeAPatron" xml:space="preserve">
     <value>Patreon</value>
   </data>
@@ -240,12 +234,6 @@
   <data name="Options_ActivityCircle" xml:space="preserve">
     <value>Define a distância máxima em milhas náuticas que a aeronave será injetada no simulador.</value>
   </data>
-  <data name="Options_Airport" xml:space="preserve">
-    <value>Especifica o aeroporto de onde este ATC está controlando. Por exemplo, 'EGLL'.</value>
-  </data>
-  <data name="Options_Atc" xml:space="preserve">
-    <value>Ative o modo ATC. Outros usuários verão você marcado como ATC.</value>
-  </data>
   <data name="Options_Create" xml:space="preserve">
     <value>Crie uma nova sessão se o modo hub não estiver habilitado</value>
   </data>
@@ -354,14 +342,8 @@
   <data name="Tip_Active" xml:space="preserve">
     <value>Escolha a cor a usar quando algo no JoinFS estiver ativo</value>
   </data>
-  <data name="Tip_Airport" xml:space="preserve">
-    <value>O código ICAO para o aeroporto que você está controlando</value>
-  </data>
   <data name="Tip_AlwaysOnTop" xml:space="preserve">
     <value>Mantenha as janelas do JoinFS em primeiro plano</value>
-  </data>
-  <data name="Tip_ATC" xml:space="preserve">
-    <value>Informe aos outros que você está fornecendo cobertura ATC em um aeroporto ou região</value>
   </data>
   <data name="Tip_AutoRefresh" xml:space="preserve">
     <value>Atualizar todas as janelas do JoinFS a cada 30 segundos</value>
@@ -381,14 +363,8 @@
   <data name="Tip_EndTime" xml:space="preserve">
     <value>Duração da gravação armazenada no gravador</value>
   </data>
-  <data name="Tip_Euroscope" xml:space="preserve">
-    <value>Atualize o arquivo 'euroscope.txt' com os dados atuais da aeronave para mostrar no Euroscope</value>
-  </data>
   <data name="Tip_Follow" xml:space="preserve">
     <value>Defina a distância que você deseja que sua aeronave seja movida atrás de outra aeronave. Consulte Exibir | Aeronave, opção 'Seguir'</value>
-  </data>
-  <data name="Tip_Frequency" xml:space="preserve">
-    <value>A frequência de rádio que você está controlando</value>
   </data>
   <data name="Tip_GlobalButton" xml:space="preserve">
     <value>Clique para entrar na sessão pública global</value>
@@ -425,9 +401,6 @@
   </data>
   <data name="Tip_LabelColour" xml:space="preserve">
     <value>A cor das etiquetas das aeronaves injetadas no simulador</value>
-  </data>
-  <data name="Tip_Level" xml:space="preserve">
-    <value>O nível ATC no qual você está controlando</value>
   </data>
   <data name="Tip_LocalPort" xml:space="preserve">
     <value>Especifique qual porta de rede UDP o JoinFS usará - o padrão é 6112</value>
@@ -518,6 +491,9 @@
   </data>
   <data name="Tip_WhazzupGlobal" xml:space="preserve">
     <value>Incluir aeronaves de todos os hubs públicos no arquivo 'whazzup.txt'</value>
+  </data>
+  <data name="Options_WhazzupDelay" xml:space="preserve">
+    <value>Atraso em segundos entre as gravações do arquivo 'whazzup.txt' (padrão 1.0, mínimo 0.1)</value>
   </data>
   <data name="Tip_Xplane" xml:space="preserve">
     <value>Habilite a conexão com o simulador de vôo X-Plane</value>
@@ -809,6 +785,9 @@
   </data>
   <data name="GenerateLiveries" xml:space="preserve">
     <value>Gerar pinturas (um modelo por pintura)</value>
+  </data>
+  <data name="CslFolderMasked" xml:space="preserve">
+    <value>O X-Plane não mostrará as aeronaves dos outros pilotos: o arquivo {0} está diretamente na pasta CSL do JoinFS e oculta todos os pacotes CSL das pastas abaixo dela. Mova-o, juntamente com as pastas do seu pacote, para uma pasta própria dentro da pasta CSL (ou exclua-o) e reinicie o X-Plane.</value>
   </data>
   <data name="ScanNoCslHint" xml:space="preserve">
     <value>Ainda não existem modelos CSL. Marque &quot;Gerar objetos CSL para as aeronaves instaladas&quot; e faça a varredura novamente.</value>

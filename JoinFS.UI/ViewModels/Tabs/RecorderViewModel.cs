@@ -65,6 +65,7 @@ public sealed partial class RecordItemViewModel : ObservableObject
 /// <summary>
 /// An aircraft of the loaded recording, with the tick that says it plays. Unticking leaves it out of playback, and for now that is final:
 /// the tick goes grey and cannot be set again until the recording is loaded again. Because of that, unticking asks first.
+/// While the aircraft plays it is in the simulator, and its Follow and Enter links work as the Aircraft tab's do.
 /// </summary>
 public sealed partial class LoadedAircraftViewModel : ObservableObject
 {
@@ -73,7 +74,14 @@ public sealed partial class LoadedAircraftViewModel : ObservableObject
     private bool _skipped;
     private bool _asking;
 
-    public LoadedAircraftViewModel(RecordedAircraft aircraft, Action<string> skip, Func<LoadedAircraftViewModel, Task<bool>> confirm)
+    // the aircraft as the traffic list has it while it plays (null otherwise), and whether you are in another cockpit
+    private AircraftInfo? _live;
+    private bool _inCockpit;
+
+    /// <param name="follow">Follows the aircraft of the traffic list with this id.</param>
+    /// <param name="enter">Enters the cockpit of the aircraft of the traffic list with this id, or leaves the one you are in.</param>
+    public LoadedAircraftViewModel(RecordedAircraft aircraft, Action<string> skip, Func<LoadedAircraftViewModel, Task<bool>> confirm,
+        Action<string> follow, Action<string> enter)
     {
         Id = aircraft.Id;
         Callsign = aircraft.Callsign;
@@ -81,11 +89,41 @@ public sealed partial class LoadedAircraftViewModel : ObservableObject
         _skipped = aircraft.Skipped;
         _skip = skip;
         _confirm = confirm;
+        FollowCommand = new RelayCommand(() => { if (_live is { } live) follow(live.Id); },() => _live?.Can.HasFlag(AircraftActions.Follow) == true);
+        // leaving needs no aircraft: it leaves the cockpit you are in
+        EnterCommand = new RelayCommand(() => enter(_live?.Id ?? ""), () => _inCockpit || _live?.Can.HasFlag(AircraftActions.EnterCockpit) == true);
     }
 
     public string Id { get; }
     public string Callsign { get; }
     public string Model { get; }
+
+    /// <summary>Follows the aircraft. Only while it plays: before that it is not in the simulator.</summary>
+    public RelayCommand FollowCommand { get; }
+
+    /// <summary>Enters the aircraft's cockpit while it plays, or leaves the cockpit you are in, as in the Aircraft tab.</summary>
+    public RelayCommand EnterCommand { get; }
+
+    public string FollowTip => Loc.F("Follow '{0}'", Callsign);
+
+    /// <summary>Short, for the narrow list; the tooltip says it in full.</summary>
+    public string EnterLabel => _inCockpit ? Loc.T("Leave") : Loc.T("Enter");
+
+    public string EnterTip => _inCockpit ? Loc.T("Leave Cockpit") : Loc.T("Enter Cockpit");
+
+    /// <summary>Takes what the traffic list says of the aircraft now, which decides whether Follow and Enter can be used.</summary>
+    internal void UpdateLive(AircraftInfo? live, bool inCockpit)
+    {
+        _live = live;
+        if (_inCockpit != inCockpit)
+        {
+            _inCockpit = inCockpit;
+            OnPropertyChanged(nameof(EnterLabel));
+            OnPropertyChanged(nameof(EnterTip));
+        }
+        FollowCommand.NotifyCanExecuteChanged();
+        EnterCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>Done when the question asked by the last unticking has been answered (for tests; nobody else waits for it).</summary>
     internal Task Answered { get; private set; } = Task.CompletedTask;
@@ -155,8 +193,11 @@ public sealed partial class LoadedAircraftViewModel : ObservableObject
 /// </summary>
 public sealed partial class RecorderViewModel : ObservableObject
 {
-    private const string SuggestedName = "recording.jfs";
-    private const string Extension = "jfs";
+    private const string SuggestedName = "recording.jfs2";
+    private const string Extension = "jfs2";
+
+    /// <summary>What the open dialog offers: the old format and JFS2.</summary>
+    private const string OpenExtensions = "jfs;jfs2";
 
     private readonly IRecorderSource _source;
     private readonly ITrafficSource _traffic;
@@ -277,8 +318,9 @@ public sealed partial class RecorderViewModel : ObservableObject
             _syncingLoop = false;
         }
 
-        SyncLive();
-        SyncLoaded();
+        IReadOnlyList<AircraftInfo> traffic = _traffic.GetAircraft();
+        SyncLive(traffic);
+        SyncLoaded(traffic);
 
         ToggleRecordingCommand.NotifyCanExecuteChanged();
         TogglePlayCommand.NotifyCanExecuteChanged();
@@ -289,11 +331,11 @@ public sealed partial class RecorderViewModel : ObservableObject
         OnPropertyChanged(nameof(HasUnsavedRecording));
     }
 
-    private void SyncLive()
+    private void SyncLive(IReadOnlyList<AircraftInfo> traffic)
     {
         List<RecordItemViewModel> wanted = [];
         HashSet<string> seen = [];
-        foreach (AircraftInfo aircraft in _traffic.GetAircraft())
+        foreach (AircraftInfo aircraft in traffic)
         {
             // an aircraft that is played back, or that cannot be recorded for another reason, is not one to choose
             if (!aircraft.Can.HasFlag(AircraftActions.Record) || !seen.Add(aircraft.Id))
@@ -310,8 +352,13 @@ public sealed partial class RecorderViewModel : ObservableObject
         CollectionSync.Reconcile(LiveAircraft, wanted);
     }
 
-    private void SyncLoaded()
+    private void SyncLoaded(IReadOnlyList<AircraftInfo> traffic)
     {
+        Dictionary<string, AircraftInfo> trafficById = [];
+        foreach (AircraftInfo aircraft in traffic)
+            trafficById.TryAdd(aircraft.Id, aircraft);
+        bool inCockpit = _traffic.InCockpit;
+
         List<LoadedAircraftViewModel> wanted = [];
         HashSet<string> seen = [];
         foreach (RecordedAircraft aircraft in _source.GetLoadedRecording())
@@ -321,13 +368,28 @@ public sealed partial class RecorderViewModel : ObservableObject
             if (_loadedById.TryGetValue(aircraft.Id, out LoadedAircraftViewModel? item))
                 item.Update(aircraft);
             else
-                _loadedById[aircraft.Id] = item = new LoadedAircraftViewModel(aircraft, _source.SkipAircraft, ConfirmLeaveOutAsync);
+                _loadedById[aircraft.Id] = item = new LoadedAircraftViewModel(aircraft, _source.SkipAircraft, ConfirmLeaveOutAsync, Follow, EnterCockpit);
+            item.UpdateLive(aircraft.TrafficId is { } id ? trafficById.GetValueOrDefault(id) : null, inCockpit);
             wanted.Add(item);
         }
 
         foreach (string gone in _loadedById.Keys.Except(seen).ToList())
             _loadedById.Remove(gone);
         CollectionSync.Reconcile(LoadedAircraft, wanted);
+    }
+
+    // ---- Follow and Enter, on an aircraft of the loaded recording: what the Aircraft tab's links do
+
+    private void Follow(string trafficId)
+    {
+        _traffic.Follow(trafficId);
+        Refresh();
+    }
+
+    private void EnterCockpit(string trafficId)
+    {
+        _traffic.EnterCockpit(trafficId);
+        Refresh();
     }
 
     // ---- the transport
@@ -542,16 +604,22 @@ public sealed partial class RecorderViewModel : ObservableObject
         if (!append && !await AskToSaveAsync())
             return;
 
-        string? path = await _platform.PickOpenFileAsync(append ? Loc.T("Add recording") : Loc.T("Open recording"), _source.RecordingFolder, Extension);
+        string? path = await _platform.PickOpenFileAsync(append ? Loc.T("Add recording") : Loc.T("Open recording"), _source.RecordingFolder, OpenExtensions);
         if (path is null)
             return;
 
         try
         {
-            await _source.OpenAsync(path, append);
+            string warning = await _source.OpenAsync(path, append);
             // A file that was opened is what it is on disk; one that was added to the recording changes it.
             _unsaved = append;
             Status = "";
+            if (warning.Length > 0)
+            {
+                // the recording plays, but not all of it: say so where it cannot be missed
+                Status = Loc.F("Opened, but part of the file is damaged: {0}", warning);
+                _shell.ShowOverlay(new MessageViewModel(Loc.T("Recorder"), Status));
+            }
         }
         catch (Exception ex)
         {
@@ -620,9 +688,58 @@ public sealed partial class RecorderViewModel : ObservableObject
         return await ask.Result switch
         {
             ConfirmChoice.Yes => await SaveCoreAsync(),
-            ConfirmChoice.No => true,
+            ConfirmChoice.No => GiveUp(),
             _ => false,
         };
+    }
+
+    /// <summary>The user does not want the recording that was not saved: what is kept on disk for it goes too.</summary>
+    private bool GiveUp()
+    {
+        _source.DiscardUnsaved();
+        _unsaved = false;
+        return true;
+    }
+
+    /// <summary>
+    /// At start-up, offers the recordings that were never saved (JoinFS crashed, or was closed without saving), newest first:
+    /// recover it (which stops the offers; the others are offered the next time), delete it, or decide later.
+    /// </summary>
+    public async Task OfferRecoveryAsync()
+    {
+        if (Mode != RecorderMode.Idle || HasUnsavedRecording)
+            return;
+
+        foreach (UnsavedRecording found in _source.FindUnsavedRecordings())
+        {
+            ConfirmViewModel ask = new(Loc.T("Unsaved recording found"),
+                Loc.F("A recording from {0} ({1} KB) was never saved, for example because JoinFS closed unexpectedly. Recover it?",
+                    found.Written.ToString("g", CultureInfo.CurrentCulture), Math.Max(1, found.Bytes / 1024)),
+                Loc.T("Recover"), Loc.T("Delete"));
+            _shell.ShowOverlay(ask);
+            switch (await ask.Result)
+            {
+                case ConfirmChoice.Yes:
+                    try
+                    {
+                        string warning = await _source.RecoverAsync(found.Path);
+                        _unsaved = true;
+                        Status = warning.Length > 0 ? Loc.F("Opened, but part of the file is damaged: {0}", warning) : "";
+                    }
+                    catch (Exception ex)
+                    {
+                        Status = Loc.F("The recording could not be recovered: {0}", ex.Message);
+                        _shell.ShowOverlay(new MessageViewModel(Loc.T("Recorder"), Status));
+                    }
+                    Refresh();
+                    return;
+                case ConfirmChoice.No:
+                    _source.DeleteUnsaved(found.Path);
+                    break;
+                default:
+                    return;
+            }
+        }
     }
 
     /// <summary>hh:mm:ss, like the prototype's readout.</summary>
